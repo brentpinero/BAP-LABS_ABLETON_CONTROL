@@ -567,6 +567,15 @@ What Phase 0 changed in the spec, from measurement rather than assumption: the d
 | Analysis return values on every render | LUFS, true peak, spectrum and stem deltas returned in one call |
 | `.als` import, DAWproject export | 20 of Brent's own sets import with tracks, clips, tempo and stock-mappable devices intact |
 
+**Phase 2 first cut (2026-11-21), `daw_project/`.**
+- **Why a native format, measured:** Tracktion's own edit XML changes **54 of 100 lines** on a no-op load → save, **55 lines** for one added note, and holds plugin state inline as base64 (one 1,875-character line). Gate: byte-identical, ≤ 3 lines.
+- **Format (`project.py`):** a directory with `project.jsonl` (one entity per line: project, track, device, clip, note; stable random IDs; one canonical order) and `blobs/<sha256>` for plugin presets. Device parameters are plain data (`params: {"Drive": 0.9}`).
+  - **Round trip: byte-identical. One-note edit: 1 changed line** (moving a note: 2). Both gates pass.
+- **Transactions:** every change is attributed and all-or-nothing, with dry-run, a line diff, and one undo/redo stack.
+- **Engine binding (`render.py`):** a project compiles to one engine job and renders offline through the patched Tracktion with each track's devices in a plughost helper, returning integrated LUFS, true peak and the 7-band spectrum in the same call.
+  - A parameter edit in the document is one line out, one line in, and changes the render; undo gives back the **same samples**.
+- **Not yet built:** the code-mode API (`search_api` + `execute`) on top of the model, stem deltas, automation and groups in the model, `.als` import, DAWproject export, and undo history that survives a restart.
+
 ### Phase 3: Musical model (3 months)
 
 | Deliverable | Gate |

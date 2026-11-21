@@ -645,6 +645,95 @@ static void registerBridgedPlugins (const juce::ValueTree& state, PlughostFormat
         registerBridgedPlugins (child, format, pm);
 }
 
+// Builds the edit's tracks from a compiled native project (daw_project/render.py):
+//   [{"volume_db", "pan", "mute", "chain": [{"bundle", "class_name"?, "preset"?, "params"?}],
+//     "clips": [{"type": "midi", "start", "length", "notes": [[pitch, start, length, velocity]]}
+//               | {"type": "audio", "start", "length", "offset", "file"}]}]
+// Times are beats; note starts are relative to their clip. A track's whole device chain runs
+// as ONE bridged plugin (one helper). Tracks use the spec's -3 dB constant-power pan law.
+static bool buildProjectTracks (te::Edit& edit, const juce::Array<juce::var>& spec, PlughostFormat& format, te::PluginManager& pm)
+{
+    auto tracks = te::getAudioTracks (edit);
+    const auto time = [&edit] (double beats) { return edit.tempoSequence.toTime (te::BeatPosition::fromBeats (beats)); };
+
+    for (int i = 0; i < spec.size(); ++i)
+    {
+        auto* track = tracks[i];
+        const auto& t = spec.getReference (i);
+
+        if (auto* clips = t["clips"].getArray())
+            for (auto& c : *clips)
+            {
+                const double start = c["start"], length = c["length"];
+                const te::TimeRange range (time (start), time (start + length));
+
+                if (c["type"].toString() == "audio")
+                {
+                    const juce::File file (c["file"].toString());
+                    auto clip = track->insertWaveClip (file.getFileNameWithoutExtension(), file,
+                                                       { range, te::TimeDuration::fromSeconds ((double) c.getProperty ("offset", 0.0)) }, false);
+                    if (clip == nullptr)
+                        return std::cerr << "could not insert audio clip " << file.getFullPathName() << "\n", false;
+                    clip->setAutoPitch (false);
+                    clip->setAutoTempo (false);
+                    clip->setTimeStretchMode (te::TimeStretcher::disabled);
+                    clip->setUsesProxy (false);
+                    clip->setResamplingQuality (te::ResamplingQuality::sincBest);
+                }
+                else if (auto clip = track->insertMIDIClip (range, nullptr))
+                {
+                    if (auto* notes = c["notes"].getArray())
+                        for (auto& n : *notes)
+                            clip->getSequence().addNote ((int) n[0], te::BeatPosition::fromBeats ((double) n[1]),
+                                                         te::BeatDuration::fromBeats ((double) n[2]), (int) n[3], 0, nullptr);
+                }
+            }
+
+        if (auto* chain = t["chain"].getArray(); chain != nullptr && ! chain->isEmpty())
+        {
+            auto* job = new juce::DynamicObject();
+            const juce::var jobVar (job);
+            job->setProperty ("realtime", false);
+            job->setProperty ("slots", t["chain"]);
+            job->setProperty ("class_name", "chain");
+            juce::OwnedArray<juce::PluginDescription> found;
+            format.findAllTypesForFile (found, "plughost:" + juce::JSON::toString (jobVar, true));
+            pm.knownPluginList.addType (*found[0]);
+            auto plugin = edit.getPluginCache().createNewPlugin (te::ExternalPlugin::xmlTypeName, *found[0]);
+            track->pluginList.insertPlugin (plugin, 0, nullptr);
+            auto* ext = dynamic_cast<te::ExternalPlugin*> (plugin.get());
+            auto* inst = ext != nullptr ? dynamic_cast<PlughostInstance*> (ext->getAudioPluginInstance()) : nullptr;
+            if (inst == nullptr)
+                return std::cerr << "track " << i << ": devices failed to load: " << (ext ? ext->getLoadError() : juce::String()) << "\n", false;
+
+            // Each slot's "params": {title or "#id": value 0..1}, applied on top of its preset.
+            for (int slot = 0; slot < chain->size(); ++slot)
+                if (auto* wanted = chain->getReference (slot)["params"].getDynamicObject())
+                {
+                    const auto list = inst->parameters (slot);
+                    for (auto& w : wanted->getProperties())
+                    {
+                        const auto key = w.name.toString();
+                        bool done = false;
+                        if (auto* params = list.getArray())
+                            for (auto& p : *params)
+                                if (! done && (p["title"].toString() == key || "#" + p["id"].toString() == key))
+                                    done = inst->setParameter (slot, (juce::int64) p["id"], (double) w.value);
+                        if (! done)
+                            return std::cerr << "track " << i << " device " << slot << ": no parameter " << key << "\n", false;
+                    }
+                }
+        }
+
+        auto* volPan = track->getVolumePlugin();
+        volPan->setPanLaw (te::PanLaw3dBCenter);
+        volPan->setVolumeDb ((float) (double) t.getProperty ("volume_db", 0.0));
+        volPan->setPan ((float) (double) t.getProperty ("pan", 0.0));
+        track->setMute ((bool) t.getProperty ("mute", false));
+    }
+    return true;
+}
+
 static void printJson (const juce::var& v) { std::cout << juce::JSON::toString (v, true) << std::endl; }
 
 int run (const juce::var& job)
@@ -659,6 +748,8 @@ int run (const juce::var& job)
 
     WorkgroupBroker broker;   // before the engine: it outlives every helper
     te::Engine engine { "bridge_probe", std::make_unique<HeadlessUI>(), std::make_unique<te::EngineBehaviour>() };
+    // double-precision sums at mix points; set either way so a stored setting never leaks in
+    engine.getPropertyStorage().setProperty (te::SettingID::use64Bit, (bool) job.getProperty ("sum_64bit", false));
     auto& pm = engine.getPluginManager();
     auto* plughostFormat = new PlughostFormat (helper);
     pm.pluginFormatManager.addFormat (std::unique_ptr<juce::AudioPluginFormat> (plughostFormat));
@@ -800,12 +891,15 @@ int run (const juce::var& job)
                         : te::Edit::createSingleTrackEdit (engine, role);
     if (edit == nullptr)
         return std::cerr << "could not create or load the edit\n", 1;
+    const auto* projectTracks = job["project_tracks"].getArray();
     if (! loading)
     {
-        edit->ensureNumberOfAudioTracks (numTracks);
+        edit->ensureNumberOfAudioTracks (projectTracks != nullptr ? projectTracks->size() : numTracks);
         edit->tempoSequence.getTempo (0)->setBpm (tempo);
         edit->getMasterVolumePlugin()->setVolumeDb (0.0f);
     }
+    if (projectTracks != nullptr && ! buildProjectTracks (*edit, *projectTracks, *plughostFormat, pm))
+        return 1;
 
     juce::MemoryBlock comp;
     if (job.hasProperty ("component_state")) juce::File (job["component_state"].toString()).loadFileAsData (comp);
@@ -813,7 +907,7 @@ int run (const juce::var& job)
     const bool audioSource = job.hasProperty ("audio_file");
 
     const auto tBuild = Clock::now();
-    auto tracks = loading ? juce::Array<te::AudioTrack*>() : te::getAudioTracks (*edit);
+    auto tracks = loading || projectTracks != nullptr ? juce::Array<te::AudioTrack*>() : te::getAudioTracks (*edit);
     for (auto* track : tracks)
     {
         if (audioSource)
@@ -872,6 +966,17 @@ int run (const juce::var& job)
             }
     if ((bool) job.getProperty ("list_params", false) && ! PlughostInstance::instances().isEmpty())
         report->setProperty ("params", PlughostInstance::instances().getFirst()->parameters (0));
+    // "add_note": one more note in the first MIDI clip (the one-note-edit diff measurement).
+    if ((bool) job.getProperty ("add_note", false))
+        for (auto* track : te::getAudioTracks (*edit))
+            for (auto* clip : track->getClips())
+                if (auto* midi = dynamic_cast<te::MidiClip*> (clip))
+                {
+                    midi->getSequence().addNote (60, te::BeatPosition::fromBeats (0.5),
+                                                 te::BeatDuration::fromBeats (0.25), 90, 0, nullptr);
+                    goto noteAdded;
+                }
+    noteAdded:
     // "save_edit": write the edit, with every plugin's state flushed into it, as XML.
     if (job.hasProperty ("save_edit"))
     {

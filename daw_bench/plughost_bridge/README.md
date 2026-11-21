@@ -29,7 +29,9 @@ Tracktion Edit ── te::ExternalPlugin ── PlughostInstance (JUCE AudioPlug
 
 ```bash
 cargo build --release --manifest-path daw_bench/plughost_bridge/Cargo.toml --target-dir build/plughost_bridge
-cmake -S daw_bench/plughost_bridge/bridge_probe -B build/bridge_probe -DCMAKE_BUILD_TYPE=Release
+sh daw_bench/tracktion_patches/apply.sh      # once: the patched engine in build/tracktion_fork
+cmake -S daw_bench/plughost_bridge/bridge_probe -B build/bridge_probe -DCMAKE_BUILD_TYPE=Release \
+      -DTRACKTION_ENGINE_DIR=$PWD/build/tracktion_fork
 cmake --build build/bridge_probe --config Release -j 12
 # plus the plughost helper app from ../host_bakeoff/README.md (build/host_rs/PlughostHelper.app)
 ```

@@ -203,6 +203,34 @@ Light chain, bridged, one quantum, 128 samples, 20 s runs; 3 runs each:
 - **One oddity:** one 256-track run logged 270 realtime starts (262 shared, 8 own), probably
   helpers recovered or restarted mid-run. Not investigated.
 
+## Plugin state and parameters through the bridge (2026-11-21)
+
+`python daw_bench/plughost_bridge/bridge_bench.py --only state` (kHs Distortion → kHs Delay in
+one helper, 44.1 kHz, offline, on the patched engine in `../tracktion_patches`).
+
+- **What was built:** `ph_state_save` / `ph_state_load` (one blob holding each slot's native
+  preset), `ph_parameters_json` / `ph_set_parameter`, and the JUCE instance's
+  `getStateInformation` / `setStateInformation` on top of them. Tracktion is still unmodified
+  here: it stores the blob in its edit file like any plugin's state.
+- **Result:** four parameters edited, edit saved, file loaded in a fresh process.
+
+  | Check | Result |
+  |---|---|
+  | Loaded render vs edited render | **bit-identical** (−600 dBFS residual) |
+  | Edited vs default render | −0.9 dBFS apart (the edit is audible) |
+  | 10 renders of the loaded edit | **sample-identical** |
+  | State errors | 0 |
+
+- **Gotchas:**
+  - The ten WAV files differ in two header bytes (the embedded render time). The audio is
+    identical; file-level byte identity needs that stamp fixed.
+  - Register the bridged plugins a saved edit names before loading it
+    (`registerBridgedPlugins`). Without an exact known-list entry Tracktion matches by name,
+    and a stale entry in the probe's settings file loaded a 6-plugin chain for a 2-plugin edit.
+  - State calls are refused while a crashed helper is being recovered.
+- **Not covered:** Tracktion automation of bridged parameters (they are set from the control
+  thread), AU state (the bake-off's Disperser AU bug stands), instruments with random phase.
+
 ## Next (in order)
 1. ~~Shared workgroup~~ done (above).
 2. **Cut the engine's per-track bridge cost.** Profile `ph_rt_process` at 300 tracks, then

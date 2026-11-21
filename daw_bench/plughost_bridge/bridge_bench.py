@@ -21,10 +21,12 @@ Build: see README.md. Run:
     python daw_bench/plughost_bridge/bridge_bench.py                   # all parts
     python daw_bench/plughost_bridge/bridge_bench.py --only ramp --max-tracks 32
     python daw_bench/plughost_bridge/bridge_bench.py --only chain --block 128 --tracks 8,32,128,300
+    python daw_bench/plughost_bridge/bridge_bench.py --only state     # plugin state via the edit file
 """
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import os
 import signal
@@ -151,6 +153,47 @@ def null(out: Path) -> dict:
     res["latency"] = (res["bridge"].get("bridged") or [{}])[0].get("latency")
     log(f"null: bridge vs in process residual {res['residual_dbfs']} dBFS "
         f"(bridge latency {res['latency']} samples, compensated by Tracktion)")
+    return res
+
+
+# State check: two deterministic effects, moved well away from their defaults.
+STATE_CHAIN = [{"bundle": f"{KHS}/kHs Distortion.vst3"}, {"bundle": f"{KHS}/kHs Delay.vst3"}]
+STATE_EDITS = [{"slot": 0, "title": "Drive", "value": 0.9}, {"slot": 0, "title": "Bias", "value": 0.8},
+               {"slot": 1, "title": "Feedback", "value": 0.8}, {"slot": 1, "title": "Mix", "value": 0.9}]
+
+
+def state(out: Path, repeats: int = 10) -> dict:
+    """Plugin state through Tracktion's own edit file. Edit two bridged plugins' parameters,
+    save the edit, then load that file in a fresh process (`repeats` times) and render: the
+    loaded renders must null against the edited one (state survived), differ from the
+    defaults (the edit was audible), and be sample-identical to each other (determinism)."""
+    src = make_source(out / "state_src.wav", BASE["sample_rate"], 6, BASE["tempo"])
+    job = {"mode": "offline", "plugin": "bridge", "block": 512, "seconds": 4, "tracks": 1,
+           "chain": STATE_CHAIN, "audio_file": str(src)}
+    edit_file = out / "state_edit.xml"
+    edit_file.unlink(missing_ok=True)
+    log("state: default render, edited render (saved), then renders of the loaded edit")
+    reports = {"default": run_probe(job, out, "state_default"),
+               "edited": run_probe({**job, "set_params": STATE_EDITS, "save_edit": str(edit_file)}, out, "state_edited")}
+    loaded = [run_probe({"mode": "offline", "plugin": "bridge", "block": 512, "seconds": 4,
+                         "load_edit": str(edit_file)}, out, f"state_loaded_{i}") for i in range(repeats)]
+    res = {"ok": all(r.get("ok") for r in [*reports.values(), *loaded]), "repeats": repeats,
+           "edit_bytes": edit_file.stat().st_size if edit_file.exists() else 0,
+           "state_loads": [sum(b.get("state_loads", 0) for b in r.get("bridged", [])) for r in loaded],
+           "state_errors": sum(b.get("state_errors", 0) for r in [*reports.values(), *loaded]
+                               for b in r.get("bridged", []))}
+    if res["ok"]:
+        default, edited, first = (sf.read(out / f"state_{n}.wav")[0] for n in ("default", "edited", "loaded_0"))
+        n = min(len(default), len(edited), len(first))
+        res["out_peak_dbfs"] = round(peak_dbfs(edited), 1)
+        res["edit_vs_default_dbfs"] = round(peak_dbfs(edited[:n] - default[:n]), 1)
+        res["loaded_vs_edited_dbfs"] = round(peak_dbfs(first[:n] - edited[:n]), 1)
+        # samples, not file bytes: Tracktion stamps the WAV header with the render time
+        res["loaded_identical"] = len({hashlib.sha256(sf.read(out / f"state_loaded_{i}.wav", dtype="float32")[0]
+                                                      .tobytes()).hexdigest() for i in range(repeats)}) == 1
+    log(f"state: loaded vs edited {res.get('loaded_vs_edited_dbfs')} dBFS; edit vs default "
+        f"{res.get('edit_vs_default_dbfs')} dBFS; {repeats} loaded renders sample-identical: "
+        f"{res.get('loaded_identical')}; state errors {res['state_errors']}")
     return res
 
 
@@ -335,7 +378,7 @@ def chain_ramp(out: Path, block: int, tracks: list[int], seconds: float, kinds=(
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--out", default=str(ROOT / "sandbox_sessions/bridge_bench" / time.strftime("%Y%m%d_%H%M%S")))
-    ap.add_argument("--only", choices=["null", "ramp", "kill", "chain"])
+    ap.add_argument("--only", choices=["null", "ramp", "kill", "chain", "state"])
     ap.add_argument("--block", type=int, default=128, help="chain: device block size")
     ap.add_argument("--tracks", default="1,8,32,64,128,256,300", help="chain: track counts, comma-separated")
     ap.add_argument("--repeats", type=int, default=3, help="chain: interleaved runs per variant and track count")
@@ -362,6 +405,8 @@ def main() -> int:
         report["ramp"] = ramp(out, args.max_tracks, args.seconds, args.kinds.split(","), not args.no_stop)
     if args.only in (None, "kill"):
         report["kill"] = kill(out, 4, max(args.seconds, 9.0))
+    if args.only in (None, "state"):
+        report["state"] = state(out)
     if args.only == "chain":
         kinds = args.kinds.split(",") if args.kinds != "native,bridge_lq1,bridge_lq2" else ["native", "bridge_lq1"]
         report["chain"] = chain_ramp(out, args.block, [int(x) for x in args.tracks.split(",")], args.seconds,

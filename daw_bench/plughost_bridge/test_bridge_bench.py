@@ -88,6 +88,21 @@ def test_chain_on_coreaudio_carries_audio_without_dropouts(tmp_path, kind):
     assert bb.peak_dbfs(x) > -40
 
 
+state_ready = bb.PROBE.exists() and bb.HELPER.exists() and all(Path(c["bundle"]).exists() for c in bb.STATE_CHAIN)
+
+
+@pytest.mark.skipif(not state_ready, reason="bridge_probe / helper not built, or a STATE_CHAIN plugin missing")
+def test_plugin_state_survives_saving_and_loading_the_edit(tmp_path):
+    """Parameter edits on bridged plugins must come back from Tracktion's saved edit file."""
+    res = bb.state(tmp_path, repeats=3)
+    assert res["ok"] and res["state_errors"] == 0 and res["edit_bytes"] > 0
+    assert res["state_loads"] == [1, 1, 1]                 # each load restored the one bridged plugin
+    assert res["out_peak_dbfs"] > -40                      # not a silent pass
+    assert res["edit_vs_default_dbfs"] > -40               # the edit was audible
+    assert res["loaded_vs_edited_dbfs"] < -120             # and it survived the file
+    assert res["loaded_identical"]
+
+
 @pytest.mark.skipif(not ready, reason="bridge_probe / plughost helper not built, or Serum 2 missing")
 def test_offline_render_through_bridge_is_bit_identical(tmp_path):
     res = bb.null(tmp_path)

@@ -26,7 +26,11 @@
                  so nothing reaches the speakers. Without "device", a paced thread drives
                  Tracktion's HostedAudioDeviceInterface.
            "prespawn_parallel": 8                      bridges: start every helper up front, this
-                                                       many at once, before playback }
+                                                       many at once, before playback
+           "set_params": [{"slot","title","value"}]?   bridged plugin parameters (0..1) to set
+           "list_params": true?                        report the first bridged plugin's parameters
+           "save_edit": path?                          write the edit (plugin state included) as XML
+           "load_edit": path?                          play that saved edit instead of building one }
 */
 
 // System headers first: JuceHeader brings in `using namespace juce` (Point, AudioBuffer clash).
@@ -94,8 +98,47 @@ public:
     void setCurrentProgram (int) override                    {}
     const juce::String getProgramName (int) override         { return {}; }
     void changeProgramName (int, const juce::String&) override {}
-    void getStateInformation (juce::MemoryBlock&) override   {}   // spike: state = the job spec
-    void setStateInformation (const void*, int) override     {}
+    // State = every chain slot's native preset, fetched from / pushed to the helper. Message
+    // thread; refused while a crashed helper is being recovered (the bridge is in use there).
+    void getStateInformation (juce::MemoryBlock& dest) override
+    {
+        size_t n = 0;
+        if (const auto* data = recovering ? nullptr : ph_state_save (bridge, &n))
+            dest.append (data, n);
+        else
+            ++stateErrors;
+    }
+
+    void setStateInformation (const void* data, int size) override
+    {
+        if (recovering || ph_state_load (bridge, static_cast<const uint8_t*> (data), (size_t) size) != 0)
+        {
+            std::cerr << "state load (" << size << " bytes): " << (recovering ? "recovering" : ph_last_error (bridge)) << "\n";
+            ++stateErrors;
+            return;
+        }
+        ++stateLoads;
+        if (rt != nullptr)
+            ph_snapshot (bridge);   // a later crash recovery restores this state, not the old one
+    }
+
+    // The parameters of one chain slot: [{"id","title","units","value","default","steps"}].
+    juce::var parameters (int slot)
+    {
+        size_t n = 0;
+        const auto* json = ph_parameters_json (bridge, (uint32_t) slot, &n);
+        if (json == nullptr)
+            std::cerr << "parameters: " << ph_last_error (bridge) << "\n";
+        return json != nullptr ? juce::JSON::parse (juce::String::fromUTF8 ((const char*) json, (int) n)) : juce::var();
+    }
+
+    bool setParameter (int slot, juce::int64 id, double value)
+    {
+        if (ph_set_parameter (bridge, (uint32_t) slot, (uint64_t) id, value) == 0)
+            return true;
+        std::cerr << "set parameter: " << ph_last_error (bridge) << "\n";
+        return false;
+    }
 
     void fillInPluginDescription (juce::PluginDescription& d) const override
     {
@@ -252,6 +295,8 @@ public:
         o->setProperty ("fallbacks", (int) fallbacks.load());
         o->setProperty ("size_mismatches", (int) sizeMismatches.load());
         o->setProperty ("errors", (int) errors.load());
+        o->setProperty ("state_loads", stateLoads);
+        o->setProperty ("state_errors", stateErrors);
         o->setProperty ("latency", getLatencySamples());
         o->setProperty ("recoveries_ms", recoveries);
         o->setProperty ("recovery_errors", recoveryErrors);
@@ -298,6 +343,10 @@ private:
         char err[1024] = {};
         if (auto* b = ph_open (helper.toRawUTF8(), juce::JSON::toString (job, true).toRawUTF8(), err, sizeof (err)))
         {
+            // The new helper starts from the spec: carry the live state over
+            size_t n = 0;
+            if (const auto* state = ph_state_save (bridge, &n); state == nullptr || ph_state_load (b, state, n) != 0)
+                ++stateErrors;
             ph_close (bridge);
             bridge = b;
             openRate = sr;
@@ -327,6 +376,7 @@ private:
     juce::CriticalSection recoveryLock;
     juce::var warm, statusAtExit;
     int errorsAtWarm = -1, errorsAtExit = -1;
+    int stateLoads = 0, stateErrors = 0;
     bool hadRt = false;
 };
 
@@ -581,6 +631,20 @@ static juce::MemoryBlock vstpreset (const juce::String& classId, const juce::Mem
     return o.getMemoryBlock();
 }
 
+// Registers every bridged plugin a saved edit names. Without an exact entry in the known
+// list, Tracktion falls back to matching by name and can pick a different chain.
+static void registerBridgedPlugins (const juce::ValueTree& state, PlughostFormat& format, te::PluginManager& pm)
+{
+    if (const auto id = state["filename"].toString(); state.hasType (te::IDs::PLUGIN) && id.startsWith ("plughost:"))
+    {
+        juce::OwnedArray<juce::PluginDescription> found;
+        format.findAllTypesForFile (found, id);
+        pm.knownPluginList.addType (*found[0]);
+    }
+    for (const auto& child : state)
+        registerBridgedPlugins (child, format, pm);
+}
+
 static void printJson (const juce::var& v) { std::cout << juce::JSON::toString (v, true) << std::endl; }
 
 int run (const juce::var& job)
@@ -675,7 +739,11 @@ int run (const juce::var& job)
     // Plugin descriptions per track: ONE bridged plugin running the whole chain in one helper,
     // or one in-process VST3 per chain entry (the control).
     juce::Array<juce::PluginDescription> descs;
-    if (kind == "bridge")
+    if (job.hasProperty ("load_edit"))
+    {
+        // a saved edit names its own plugins
+    }
+    else if (kind == "bridge")
     {
         auto* spec = new juce::DynamicObject();
         const juce::var specVar (spec);
@@ -722,11 +790,22 @@ int run (const juce::var& job)
     }
     for (auto& d : descs) pm.knownPluginList.addType (d);
 
-    auto edit = te::Edit::createSingleTrackEdit (engine, mode == "realtime" ? te::Edit::EditRole::forEditing
-                                                                            : te::Edit::EditRole::forRendering);
-    edit->ensureNumberOfAudioTracks (numTracks);
-    edit->tempoSequence.getTempo (0)->setBpm (tempo);
-    edit->getMasterVolumePlugin()->setVolumeDb (0.0f);
+    // "load_edit": play a saved edit file as it is (tracks, clips, plugins and their state
+    // all come from the file) instead of building one from the job.
+    const bool loading = job.hasProperty ("load_edit");
+    const auto role = mode == "realtime" ? te::Edit::EditRole::forEditing : te::Edit::EditRole::forRendering;
+    const auto loaded = loading ? te::loadValueTree (juce::File (job["load_edit"].toString()), true) : juce::ValueTree();
+    registerBridgedPlugins (loaded, *plughostFormat, pm);
+    auto edit = loading ? te::Edit::createEditForExamining (engine, loaded, role)
+                        : te::Edit::createSingleTrackEdit (engine, role);
+    if (edit == nullptr)
+        return std::cerr << "could not create or load the edit\n", 1;
+    if (! loading)
+    {
+        edit->ensureNumberOfAudioTracks (numTracks);
+        edit->tempoSequence.getTempo (0)->setBpm (tempo);
+        edit->getMasterVolumePlugin()->setVolumeDb (0.0f);
+    }
 
     juce::MemoryBlock comp;
     if (job.hasProperty ("component_state")) juce::File (job["component_state"].toString()).loadFileAsData (comp);
@@ -734,7 +813,7 @@ int run (const juce::var& job)
     const bool audioSource = job.hasProperty ("audio_file");
 
     const auto tBuild = Clock::now();
-    auto tracks = te::getAudioTracks (*edit);
+    auto tracks = loading ? juce::Array<te::AudioTrack*>() : te::getAudioTracks (*edit);
     for (auto* track : tracks)
     {
         if (audioSource)
@@ -775,6 +854,30 @@ int run (const juce::var& job)
     report->setProperty ("plugin", kind);
     report->setProperty ("tracks", numTracks);
     report->setProperty ("plugins_per_track", descs.size());
+
+    // "set_params": [{"slot", "title", "value"}] applied to every bridged plugin (value 0..1).
+    if (auto* sets = job["set_params"].getArray())
+        for (auto* inst : PlughostInstance::instances())
+            for (auto& s : *sets)
+            {
+                const int slot = s.getProperty ("slot", 0);
+                bool done = false;
+                const auto list = inst->parameters (slot);   // keeps the array alive
+                if (auto* params = list.getArray())
+                    for (auto& p : *params)
+                        if (p["title"].toString() == s["title"].toString())
+                            done = inst->setParameter (slot, (juce::int64) p["id"], (double) s["value"]);
+                if (! done)
+                    return std::cerr << "could not set parameter " << s["title"].toString() << "\n", 1;
+            }
+    if ((bool) job.getProperty ("list_params", false) && ! PlughostInstance::instances().isEmpty())
+        report->setProperty ("params", PlughostInstance::instances().getFirst()->parameters (0));
+    // "save_edit": write the edit, with every plugin's state flushed into it, as XML.
+    if (job.hasProperty ("save_edit"))
+    {
+        edit->flushState();
+        report->setProperty ("saved", te::saveValueTree (juce::File (job["save_edit"].toString()), edit->state, true));
+    }
 
     if (mode == "offline")
     {

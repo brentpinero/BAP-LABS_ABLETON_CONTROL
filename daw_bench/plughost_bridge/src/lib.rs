@@ -51,6 +51,7 @@ pub struct Bridge {
     outputs: usize,
     sr: f64,
     snapshot: Option<Vec<ChainSlot>>,
+    state: Vec<u8>,   // the last ph_state_save result, owned here for the caller to copy
     produced: Events,
     error: std::ffi::CString,
 }
@@ -109,6 +110,38 @@ fn vstpreset(class_id: &str, component: &[u8]) -> Vec<u8> {
     out.extend_from_slice(&48i64.to_le_bytes());
     out.extend_from_slice(&(component.len() as i64).to_le_bytes());
     out
+}
+
+const STATE_MAGIC: &[u8; 4] = b"PHS1";
+
+/// A chain's state as one blob: magic, slot count, then each slot's native preset
+/// (.vstpreset / .aupreset bytes) behind its length. Little-endian.
+fn pack_state(presets: &[Vec<u8>]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(8 + presets.iter().map(|p| p.len() + 8).sum::<usize>());
+    out.extend_from_slice(STATE_MAGIC);
+    out.extend_from_slice(&(presets.len() as u32).to_le_bytes());
+    for p in presets {
+        out.extend_from_slice(&(p.len() as u64).to_le_bytes());
+        out.extend_from_slice(p);
+    }
+    out
+}
+
+fn unpack_state(blob: &[u8]) -> Result<Vec<&[u8]>, String> {
+    let bad = || "not a plughost bridge state".to_string();
+    if blob.len() < 8 || &blob[..4] != STATE_MAGIC { return Err(bad()); }
+    let count = u32::from_le_bytes(blob[4..8].try_into().unwrap()) as usize;
+    let mut rest = &blob[8..];
+    let mut presets = Vec::new();
+    for _ in 0..count {
+        if rest.len() < 8 { return Err(bad()); }
+        let len = u64::from_le_bytes(rest[..8].try_into().unwrap()) as usize;
+        rest = &rest[8..];
+        if rest.len() < len { return Err(bad()); }
+        presets.push(&rest[..len]);
+        rest = &rest[len..];
+    }
+    if rest.is_empty() { Ok(presets) } else { Err(bad()) }
 }
 
 fn context(frames: usize, t: PhTransport, sr: f64) -> BlockContext {
@@ -205,7 +238,7 @@ fn open(helper: &Path, job: &Job) -> Result<Bridge, String> {
     Ok(Bridge {
         chain, plugins, name, vendor: infos[0].vendor.clone(), instrument,
         inputs: if instrument { 0 } else { outputs }, outputs, sr: job.sr,
-        snapshot: None, produced: Events::for_block(), error: Default::default(),
+        snapshot: None, state: Vec::new(), produced: Events::for_block(), error: Default::default(),
     })
 }
 
@@ -357,6 +390,62 @@ pub extern "C" fn ph_snapshot(b: *mut Bridge) -> i32 {
     }
 }
 
+/// The parameters of one slot as JSON: [{"id","title","units","value","default","steps"}],
+/// values normalized to 0..1 (null when the plugin gives none). Returned like ph_state_save.
+#[unsafe(no_mangle)]
+pub extern "C" fn ph_parameters_json(b: *mut Bridge, slot: u32, len_out: *mut usize) -> *const u8 {
+    let b = unsafe { &mut *b };
+    match b.chain.parameters(slot as usize) {
+        Ok(params) => {
+            let list: Vec<_> = params.iter().map(|(p, value)| serde_json::json!({
+                "id": p.id, "title": p.title, "units": p.units, "value": value,
+                "default": p.default_value, "steps": p.step_count})).collect();
+            b.state = serde_json::Value::Array(list).to_string().into_bytes();
+            if !len_out.is_null() { unsafe { *len_out = b.state.len() } }
+            b.state.as_ptr()
+        }
+        Err(e) => { b.fail(describe(&e)); std::ptr::null() }
+    }
+}
+
+/// Sets one parameter (normalized 0..1), as an edit in the plugin's own editor would.
+#[unsafe(no_mangle)]
+pub extern "C" fn ph_set_parameter(b: *mut Bridge, slot: u32, id: u64, value: f64) -> i32 {
+    let b = unsafe { &mut *b };
+    match b.chain.set_parameter(slot as usize, id, value) { Ok(()) => 0, Err(e) => b.fail(describe(&e)) }
+}
+
+/// Saves every slot's state; the blob stays valid until the next call on this bridge.
+#[unsafe(no_mangle)]
+pub extern "C" fn ph_state_save(b: *mut Bridge, len_out: *mut usize) -> *const u8 {
+    let b = unsafe { &mut *b };
+    let presets: Result<Vec<_>, _> = (0..b.plugins.len()).map(|i| b.chain.export_preset(i)).collect();
+    match presets {
+        Ok(p) => {
+            b.state = pack_state(&p);
+            if !len_out.is_null() { unsafe { *len_out = b.state.len() } }
+            b.state.as_ptr()
+        }
+        Err(e) => { b.fail(describe(&e)); std::ptr::null() }
+    }
+}
+
+/// Restores a ph_state_save blob into the same chain of plugins.
+#[unsafe(no_mangle)]
+pub extern "C" fn ph_state_load(b: *mut Bridge, data: *const u8, len: usize) -> i32 {
+    let b = unsafe { &mut *b };
+    if data.is_null() { return b.fail("null state".into()); }
+    let presets = match unpack_state(unsafe { std::slice::from_raw_parts(data, len) }) {
+        Ok(p) if p.len() == b.plugins.len() => p,
+        Ok(p) => return b.fail(format!("state has {} slots, chain has {}", p.len(), b.plugins.len())),
+        Err(e) => return b.fail(e),
+    };
+    for (i, preset) in presets.iter().enumerate() {
+        if let Err(e) = b.chain.import_preset(i, preset) { return b.fail(describe(&e)); }
+    }
+    0
+}
+
 #[unsafe(no_mangle)]
 pub extern "C" fn ph_recover_rt(b: *mut Bridge, recover_ms: *mut f64) -> i32 {
     let b = unsafe { &mut *b };
@@ -389,6 +478,19 @@ mod tests {
         ).unwrap();
         assert!(job.slots.is_none() && job.realtime);
         assert_eq!(job.single.class_name.as_deref(), Some("Serum 2"));
+    }
+
+    #[test]
+    fn state_blob_round_trips_and_rejects_damage() {
+        let presets = vec![b"VST3 one".to_vec(), Vec::new(), vec![0u8; 300]];
+        let blob = pack_state(&presets);
+        let back: Vec<Vec<u8>> = unpack_state(&blob).unwrap().into_iter().map(<[u8]>::to_vec).collect();
+        assert_eq!(back, presets);
+        assert!(unpack_state(&blob[..blob.len() - 1]).is_err());     // truncated
+        assert!(unpack_state(b"nope").is_err());
+        let mut extra = blob.clone();
+        extra.push(0);
+        assert!(unpack_state(&extra).is_err());                       // trailing bytes
     }
 
     #[test]

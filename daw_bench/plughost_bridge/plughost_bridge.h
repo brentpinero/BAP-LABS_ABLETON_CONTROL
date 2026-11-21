@@ -56,6 +56,18 @@ int ph_snapshot (ph_bridge*);
 int ph_recover_rt (ph_bridge*, double* recover_ms_out);
 int ph_resync_rt (ph_bridge*);
 
+// Plugin state of the whole chain as one blob (each slot's native .vstpreset/.aupreset).
+// The returned pointer is owned by the bridge and valid until its next call (copy it);
+// NULL on failure. Loading needs a bridge opened on the same chain of plugins. Both work
+// while realtime runs; a load that changes the chain's latency makes plughost resync.
+const uint8_t* ph_state_save (ph_bridge*, size_t* len_out);
+// Parameters of one chain slot as UTF-8 JSON (not NUL-terminated; same ownership as above):
+// [{"id","title","units","value","default","steps"}], values normalized 0..1 or null.
+const uint8_t* ph_parameters_json (ph_bridge*, uint32_t slot, size_t* len_out);
+// Sets one parameter (normalized 0..1) the way an edit in the plugin's editor does.
+int ph_set_parameter (ph_bridge*, uint32_t slot, uint64_t id, double value);
+int ph_state_load (ph_bridge*, const uint8_t* data, size_t len);
+
 #ifdef __cplusplus
 }
 #endif

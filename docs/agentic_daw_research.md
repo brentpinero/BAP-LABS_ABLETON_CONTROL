@@ -549,7 +549,14 @@ What Phase 0 changed in the spec, from measurement rather than assumption: the d
   - **Fixes:** one shared device workgroup joined by all helpers, and batched helper wake-ups.
   - **The heavy chain itself caps any host near 255 tracks on this machine** (0.137 ms per block), so the gate needs the chain fixed, plus a Live baseline on that chain.
 - **Shared device workgroup BUILT (2026-11-09):** helpers join the engine's CoreAudio device workgroup over a Mach rendezvous. Startup now takes under a second at 300 tracks, with zero missed quanta at any size. **256 tracks × 6 plugins now play clean at 128 samples**; 300 fails only on the engine's ~4.7 µs per bridged track.
-- **Still open:** batch the per-track wake-ups (engine-side cost), then re-run 300 tracks at 128 and 64 samples; a Live baseline on the same chain; state persistence through Tracktion; determinism over 10 renders.
+- **Realtime gate parked at 256 × 6 (decided 2026-11-21):** Brent chose to move on to the engine core and Phase 2 rather than chase 300 first. Batching the per-track wake-ups, the 64-sample ramp and a Live baseline on the same chain stay open.
+- **Engine-core gaps closed on the fork (2026-11-21, section 12.1b):** sinc bypass at 1:1, delay compensation exact from t = 0, 64-bit summing at mix points. All three gates pass.
+- **Plugin state through the bridge (2026-11-21, `bridge_bench.py --only state`):** the bridged plugin now implements `getStateInformation`/`setStateInformation` (each chain slot's native preset) and exposes parameters (`ph_parameters_json`, `ph_set_parameter`).
+  - Parameter edits on two bridged plugins, saved in Tracktion's own edit file and loaded in a fresh process: the render is **bit-identical** to the edited one (edit vs default: −0.9 dBFS apart).
+  - **10 renders of the loaded edit are sample-identical.** Only two WAV header bytes differ (the embedded render time), so file-level byte identity needs that stamp fixed.
+  - State also carries across a sample-rate reopen of the helper.
+  - Gotcha: a host must register the bridged plugins a saved edit names before loading it. Otherwise Tracktion falls back to matching by name and can load a different chain.
+- **Still open in Phase 1:** Tracktion automation of bridged parameters (today they are set from the control thread only); the three realtime items above.
 
 ### Phase 2: Document model and agent API (2–3 months, overlaps Phase 1)
 
@@ -625,6 +632,18 @@ Thresholds are proposals [I]; Phase 0 replaces them with measured baselines from
 | 3 | Delay compensation | byte-identical at 10–400 ms when clips start ≥ 1 s; degraded only for clips at t = 0 (no pre-roll room) | pass; see 3.1c |
 | 4 | Automation resolution | gain changes every sample on a pan ramp | pass (section 3.1c) |
 | 1, 2, 8–12 | track ramp, topology, sandbox, crash, stretch load, headless, clip launch | not yet run (headless rendering itself is proven by every probe above) | — |
+
+### 12.1b Engine-core gaps closed on the fork, 2026-11-21 (`daw_bench/tracktion_patches/`, `engine_bench.py`)
+
+The fork is upstream commit `e42d82f` plus two patches. Same machine, 48 kHz, before → after:
+
+| Gap | Upstream | Fork | Gate | How |
+|---|---|---|---|---|
+| Sinc resampling at 1:1 (`unity_src`) | residual −21 to −27 dBFS on noise (sincFast…sincBest) | **−164 dBFS**, the float32 file floor, for every quality | < −140: **pass** | Patch 0001: the sinc reader hands the source through when the ratio is exactly 1 |
+| Delay compensation at t = 0 (`pdc_t0`, 250 ms plugin latency) | −28 dBFS over the first 250 ms (−164 after 1 s) | **−164 dBFS from sample 0** | < −140: **pass** | Patch 0002. The cause was not missing pre-roll but an upstream bug: `NodeRenderContext::writeAudioBlock` dropped the frame offset of its view, so the wrong slice of one block was written whenever the latency was not a multiple of the block size (512 and 5,120 samples were exact; 100, 600 and 12,000 were not) |
+| Summing precision (`summing_64bit`, 100 tracks) | −126 dB re the sum | **−151.4 dB re the sum** | ≤ −140: **pass** | No patch. Tracktion already has double-precision summing at its mix points (`SettingID::use64Bit`, off as shipped), the design Live documents; the engine turns it on |
+
+Unchanged on the fork: offline speed 21.9x realtime (64 tracks × 30 s), 5 renders byte-identical, sincBest 96→48 kHz alias −141.8 dB. Both patches are upstream candidates; patch 0002 is a plain bug fix.
 
 Reading [I]: Tracktion is deterministic and fast enough offline. Its mix bus is 32-bit float, which is inaudible at −126 dB but below the spec, so the spec's 64-bit summing is a fork item alongside the sinc-at-1:1 bypass (section 3.1a). The 250 ms compensation residual turned out to be a start-of-timeline effect (section 3.1c).
 

@@ -224,8 +224,8 @@ one helper, 44.1 kHz, offline, on the patched engine in `../tracktion_patches`).
 - **Gotchas:**
   - The ten WAV files differ in two header bytes (the embedded render time). The audio is
     identical; file-level byte identity needs that stamp fixed.
-  - Register the bridged plugins a saved edit names before loading it
-    (`registerBridgedPlugins`). Without an exact known-list entry Tracktion matches by name,
+  - Resolve bridged plugins from their identifier (`BridgeBehaviour`, Tracktion's
+    `findDescriptionForFileOrID` hook). Without it Tracktion matches by name,
     and a stale entry in the probe's settings file loaded a 6-plugin chain for a 2-plugin edit.
   - State calls are refused while a crashed helper is being recovered.
 - **Not covered:** Tracktion automation of bridged parameters (they are set from the control

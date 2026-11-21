@@ -26,7 +26,7 @@ Build: see README.md. Run:
 from __future__ import annotations
 
 import argparse
-import hashlib
+import difflib
 import json
 import os
 import signal
@@ -162,35 +162,62 @@ STATE_EDITS = [{"slot": 0, "title": "Drive", "value": 0.9}, {"slot": 0, "title":
                {"slot": 1, "title": "Feedback", "value": 0.8}, {"slot": 1, "title": "Mix", "value": 0.9}]
 
 
+OFFLINE = {"mode": "offline", "plugin": "bridge", "block": 512, "seconds": 4}
+
+
+def edit_format(out: Path) -> dict:
+    """Tracktion's own edit XML against the project-format gate (plan Phase 2): is a load ->
+    save round trip byte-identical, and how many lines does one added note change? This is
+    the measurement behind daw_project's native format."""
+    files = {n: out / f"format_{n}.xml" for n in ("built", "resaved", "one_note")}
+    run_probe({**OFFLINE, "tracks": 2, "chain": STATE_CHAIN, "set_params": STATE_EDITS,
+               "save_edit": str(files["built"])}, out, "format_built")
+    run_probe({**OFFLINE, "load_edit": str(files["built"]), "save_edit": str(files["resaved"])}, out, "format_resaved")
+    run_probe({**OFFLINE, "load_edit": str(files["built"]), "add_note": True,
+               "save_edit": str(files["one_note"])}, out, "format_one_note")
+    if not all(f.exists() for f in files.values()):
+        return {"ok": False}
+    text = {n: f.read_text().splitlines() for n, f in files.items()}
+
+    def changed(a: str, b: str) -> int:
+        return sum(1 for line in difflib.unified_diff(text[a], text[b], lineterm="", n=0)
+                   if line[:1] in "+-" and line[:3] not in ("+++", "---"))
+
+    res = {"ok": True, "lines": len(text["built"]), "longest_line": max(map(len, text["built"])),
+           "round_trip_changed_lines": changed("built", "resaved"),
+           "one_note_changed_lines": changed("built", "one_note")}
+    log(f"edit_format: {res['lines']} lines; round trip changes {res['round_trip_changed_lines']}, "
+        f"one note changes {res['one_note_changed_lines']}; longest line {res['longest_line']} chars")
+    return res
+
+
 def state(out: Path, repeats: int = 10) -> dict:
     """Plugin state through Tracktion's own edit file. Edit two bridged plugins' parameters,
     save the edit, then load that file in a fresh process (`repeats` times) and render: the
     loaded renders must null against the edited one (state survived), differ from the
     defaults (the edit was audible), and be sample-identical to each other (determinism)."""
     src = make_source(out / "state_src.wav", BASE["sample_rate"], 6, BASE["tempo"])
-    job = {"mode": "offline", "plugin": "bridge", "block": 512, "seconds": 4, "tracks": 1,
-           "chain": STATE_CHAIN, "audio_file": str(src)}
+    job = {**OFFLINE, "tracks": 1, "chain": STATE_CHAIN, "audio_file": str(src)}
     edit_file = out / "state_edit.xml"
     edit_file.unlink(missing_ok=True)
     log("state: default render, edited render (saved), then renders of the loaded edit")
-    reports = {"default": run_probe(job, out, "state_default"),
-               "edited": run_probe({**job, "set_params": STATE_EDITS, "save_edit": str(edit_file)}, out, "state_edited")}
-    loaded = [run_probe({"mode": "offline", "plugin": "bridge", "block": 512, "seconds": 4,
-                         "load_edit": str(edit_file)}, out, f"state_loaded_{i}") for i in range(repeats)]
-    res = {"ok": all(r.get("ok") for r in [*reports.values(), *loaded]), "repeats": repeats,
+    built = [run_probe(job, out, "state_default"),
+             run_probe({**job, "set_params": STATE_EDITS, "save_edit": str(edit_file)}, out, "state_edited")]
+    loaded = [run_probe({**OFFLINE, "load_edit": str(edit_file)}, out, f"state_loaded_{i}") for i in range(repeats)]
+    runs = built + loaded
+    res = {"ok": all(r.get("ok") for r in runs), "repeats": repeats,
            "edit_bytes": edit_file.stat().st_size if edit_file.exists() else 0,
            "state_loads": [sum(b.get("state_loads", 0) for b in r.get("bridged", [])) for r in loaded],
-           "state_errors": sum(b.get("state_errors", 0) for r in [*reports.values(), *loaded]
-                               for b in r.get("bridged", []))}
+           "state_errors": sum(b.get("state_errors", 0) for r in runs for b in r.get("bridged", []))}
     if res["ok"]:
-        default, edited, first = (sf.read(out / f"state_{n}.wav")[0] for n in ("default", "edited", "loaded_0"))
-        n = min(len(default), len(edited), len(first))
+        default, edited, *again = (sf.read(out / f"state_{n}.wav", dtype="float32")[0]
+                                   for n in ("default", "edited", *(f"loaded_{i}" for i in range(repeats))))
+        n = min(len(default), len(edited), len(again[0]))
         res["out_peak_dbfs"] = round(peak_dbfs(edited), 1)
         res["edit_vs_default_dbfs"] = round(peak_dbfs(edited[:n] - default[:n]), 1)
-        res["loaded_vs_edited_dbfs"] = round(peak_dbfs(first[:n] - edited[:n]), 1)
+        res["loaded_vs_edited_dbfs"] = round(peak_dbfs(again[0][:n] - edited[:n]), 1)
         # samples, not file bytes: Tracktion stamps the WAV header with the render time
-        res["loaded_identical"] = len({hashlib.sha256(sf.read(out / f"state_loaded_{i}.wav", dtype="float32")[0]
-                                                      .tobytes()).hexdigest() for i in range(repeats)}) == 1
+        res["loaded_identical"] = all(np.array_equal(x, again[0]) for x in again)
     log(f"state: loaded vs edited {res.get('loaded_vs_edited_dbfs')} dBFS; edit vs default "
         f"{res.get('edit_vs_default_dbfs')} dBFS; {repeats} loaded renders sample-identical: "
         f"{res.get('loaded_identical')}; state errors {res['state_errors']}")
@@ -378,7 +405,7 @@ def chain_ramp(out: Path, block: int, tracks: list[int], seconds: float, kinds=(
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--out", default=str(ROOT / "sandbox_sessions/bridge_bench" / time.strftime("%Y%m%d_%H%M%S")))
-    ap.add_argument("--only", choices=["null", "ramp", "kill", "chain", "state"])
+    ap.add_argument("--only", choices=["null", "ramp", "kill", "chain", "state", "edit_format"])
     ap.add_argument("--block", type=int, default=128, help="chain: device block size")
     ap.add_argument("--tracks", default="1,8,32,64,128,256,300", help="chain: track counts, comma-separated")
     ap.add_argument("--repeats", type=int, default=3, help="chain: interleaved runs per variant and track count")
@@ -407,6 +434,8 @@ def main() -> int:
         report["kill"] = kill(out, 4, max(args.seconds, 9.0))
     if args.only in (None, "state"):
         report["state"] = state(out)
+    if args.only == "edit_format":
+        report["edit_format"] = edit_format(out)
     if args.only == "chain":
         kinds = args.kinds.split(",") if args.kinds != "native,bridge_lq1,bridge_lq2" else ["native", "bridge_lq1"]
         report["chain"] = chain_ramp(out, args.block, [int(x) for x in args.tracks.split(",")], args.seconds,

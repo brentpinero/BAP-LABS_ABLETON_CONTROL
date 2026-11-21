@@ -29,6 +29,10 @@
                                                        many at once, before playback
            "set_params": [{"slot","title","value"}]?   bridged plugin parameters (0..1) to set
            "list_params": true?                        report the first bridged plugin's parameters
+           "add_note": true?                           one more note in the first MIDI clip
+           "sum_64bit": true?                          double-precision sums at every mix point
+           "project_tracks": [...]?                    build the edit from a compiled native project
+                                                       (see buildProjectTracks; daw_project/render.py)
            "save_edit": path?                          write the edit (plugin state included) as XML
            "load_edit": path?                          play that saved edit instead of building one }
 */
@@ -98,12 +102,14 @@ public:
     void setCurrentProgram (int) override                    {}
     const juce::String getProgramName (int) override         { return {}; }
     void changeProgramName (int, const juce::String&) override {}
-    // State = every chain slot's native preset, fetched from / pushed to the helper. Message
-    // thread; refused while a crashed helper is being recovered (the bridge is in use there).
+    // State = every chain slot's native preset, fetched from / pushed to the helper. State and
+    // parameter calls come from the message thread and take bridgeLock without waiting: while
+    // a crashed helper is being recovered (which holds it) they are refused, not queued.
     void getStateInformation (juce::MemoryBlock& dest) override
     {
+        const std::unique_lock<std::mutex> lock (bridgeLock, std::try_to_lock);
         size_t n = 0;
-        if (const auto* data = recovering ? nullptr : ph_state_save (bridge, &n))
+        if (const auto* data = lock ? ph_state_save (bridge, &n) : nullptr)
             dest.append (data, n);
         else
             ++stateErrors;
@@ -111,9 +117,10 @@ public:
 
     void setStateInformation (const void* data, int size) override
     {
-        if (recovering || ph_state_load (bridge, static_cast<const uint8_t*> (data), (size_t) size) != 0)
+        const std::unique_lock<std::mutex> lock (bridgeLock, std::try_to_lock);
+        if (! lock || ph_state_load (bridge, static_cast<const uint8_t*> (data), (size_t) size) != 0)
         {
-            std::cerr << "state load (" << size << " bytes): " << (recovering ? "recovering" : ph_last_error (bridge)) << "\n";
+            std::cerr << "state load (" << size << " bytes): " << (lock ? ph_last_error (bridge) : "recovering") << "\n";
             ++stateErrors;
             return;
         }
@@ -125,18 +132,28 @@ public:
     // The parameters of one chain slot: [{"id","title","units","value","default","steps"}].
     juce::var parameters (int slot)
     {
+        const std::unique_lock<std::mutex> lock (bridgeLock, std::try_to_lock);
         size_t n = 0;
-        const auto* json = ph_parameters_json (bridge, (uint32_t) slot, &n);
-        if (json == nullptr)
-            std::cerr << "parameters: " << ph_last_error (bridge) << "\n";
-        return json != nullptr ? juce::JSON::parse (juce::String::fromUTF8 ((const char*) json, (int) n)) : juce::var();
+        if (const auto* json = lock ? ph_parameters_json (bridge, (uint32_t) slot, &n) : nullptr)
+            return juce::JSON::parse (juce::String::fromUTF8 ((const char*) json, (int) n));
+        std::cerr << "parameters: " << (lock ? ph_last_error (bridge) : "recovering") << "\n";
+        return {};
     }
 
-    bool setParameter (int slot, juce::int64 id, double value)
+    // Sets the first parameter in `list` (this slot's parameters()) whose title, or "#<id>",
+    // is `key` (value 0..1).
+    bool setParameter (int slot, const juce::var& list, const juce::String& key, double value)
     {
-        if (ph_set_parameter (bridge, (uint32_t) slot, (uint64_t) id, value) == 0)
-            return true;
-        std::cerr << "set parameter: " << ph_last_error (bridge) << "\n";
+        const std::unique_lock<std::mutex> lock (bridgeLock, std::try_to_lock);
+        if (auto* params = lock ? list.getArray() : nullptr)
+            for (auto& p : *params)
+                if (p["title"].toString() == key || "#" + p["id"].toString() == key)
+                {
+                    if (ph_set_parameter (bridge, (uint32_t) slot, (uint64_t) (juce::int64) p["id"], value) == 0)
+                        return true;
+                    std::cerr << "set parameter: " << ph_last_error (bridge) << "\n";
+                    return false;
+                }
         return false;
     }
 
@@ -258,6 +275,7 @@ public:
             recoveryThread = std::thread ([this]
             {
                 double ms = -1;
+                const std::lock_guard<std::mutex> bridgeInUse (bridgeLock);
                 const int r = ph_recover_rt (bridge, &ms);
                 const juce::ScopedLock sl (recoveryLock);
                 recoveries.add (juce::var (r == 0 ? ms : -1.0));
@@ -341,6 +359,7 @@ private:
         job.getDynamicObject()->setProperty ("sr", sr);
         job.getDynamicObject()->setProperty ("block", block);
         char err[1024] = {};
+        const std::lock_guard<std::mutex> lock (bridgeLock);
         if (auto* b = ph_open (helper.toRawUTF8(), juce::JSON::toString (job, true).toRawUTF8(), err, sizeof (err)))
         {
             // The new helper starts from the spec: carry the live state over
@@ -374,6 +393,7 @@ private:
     std::atomic<bool> recovering { false };
     std::thread recoveryThread;
     juce::CriticalSection recoveryLock;
+    std::mutex bridgeLock;   // state, parameter and recovery calls on `bridge`, one at a time
     juce::var warm, statusAtExit;
     int errorsAtWarm = -1, errorsAtExit = -1;
     int stateLoads = 0, stateErrors = 0;
@@ -391,21 +411,43 @@ public:
 
     juce::String getName() const override { return "Plughost"; }
 
+    // A "plughost:{...}" id fully describes its plugin: nothing is scanned or spawned.
+    static juce::PluginDescription describe (const juce::String& id)
+    {
+        juce::PluginDescription d;
+        d.pluginFormatName = "Plughost";
+        d.fileOrIdentifier = id;
+        d.name = nameFromId (id);
+        d.uniqueId = d.deprecatedUid = id.hashCode();
+        return d;
+    }
+
+    // The id of a serial chain of plugins ([{"bundle", "class_name"?, ...}]) in ONE helper.
+    static juce::String chainId (const juce::var& slots, bool realtime)
+    {
+        auto* spec = new juce::DynamicObject();
+        const juce::var specVar (spec);
+        spec->setProperty ("realtime", realtime);
+        spec->setProperty ("slots", slots);
+        spec->setProperty ("class_name", "chain");
+        return "plughost:" + juce::JSON::toString (specVar, true);
+    }
+
+    static juce::String nameFromId (const juce::String& id)
+    {
+        return juce::JSON::parse (id.fromFirstOccurrenceOf ("plughost:", false, false))["class_name"].toString();
+    }
+
     void findAllTypesForFile (juce::OwnedArray<juce::PluginDescription>& results, const juce::String& id) override
     {
-        if (! fileMightContainThisPluginType (id)) return;
-        auto d = std::make_unique<juce::PluginDescription>();
-        d->pluginFormatName = getName();
-        d->fileOrIdentifier = id;
-        d->name = getNameOfPluginFromIdentifier (id);
-        d->uniqueId = d->deprecatedUid = id.hashCode();
-        results.add (d.release());
+        if (fileMightContainThisPluginType (id))
+            results.add (new juce::PluginDescription (describe (id)));
     }
 
     bool fileMightContainThisPluginType (const juce::String& id) override { return id.startsWith ("plughost:"); }
     juce::String getNameOfPluginFromIdentifier (const juce::String& id) override
     {
-        return juce::JSON::parse (id.fromFirstOccurrenceOf ("plughost:", false, false))["class_name"].toString();
+        return nameFromId (id);
     }
     bool pluginNeedsRescanning (const juce::PluginDescription&) override { return false; }
     bool doesPluginStillExist (const juce::PluginDescription&) override  { return true; }
@@ -631,19 +673,27 @@ static juce::MemoryBlock vstpreset (const juce::String& classId, const juce::Mem
     return o.getMemoryBlock();
 }
 
-// Registers every bridged plugin a saved edit names. Without an exact entry in the known
-// list, Tracktion falls back to matching by name and can pick a different chain.
-static void registerBridgedPlugins (const juce::ValueTree& state, PlughostFormat& format, te::PluginManager& pm)
+static te::MidiClip* firstMidiClip (te::Edit& edit)
 {
-    if (const auto id = state["filename"].toString(); state.hasType (te::IDs::PLUGIN) && id.startsWith ("plughost:"))
-    {
-        juce::OwnedArray<juce::PluginDescription> found;
-        format.findAllTypesForFile (found, id);
-        pm.knownPluginList.addType (*found[0]);
-    }
-    for (const auto& child : state)
-        registerBridgedPlugins (child, format, pm);
+    for (auto* track : te::getAudioTracks (edit))
+        for (auto* clip : track->getClips())
+            if (auto* midi = dynamic_cast<te::MidiClip*> (clip))
+                return midi;
+    return nullptr;
 }
+
+// Bridged plugins are resolved from their id alone, never from the known-plugin list.
+// Without this hook Tracktion falls back to matching by NAME (every chain is called
+// "chain"), and a saved edit can come back with a different chain from the persisted list.
+struct BridgeBehaviour : public te::EngineBehaviour
+{
+    std::unique_ptr<juce::PluginDescription> findDescriptionForFileOrID (const juce::String& id) override
+    {
+        if (id.startsWith ("plughost:"))
+            return std::make_unique<juce::PluginDescription> (PlughostFormat::describe (id));
+        return {};
+    }
+};
 
 // Builds the edit's tracks from a compiled native project (daw_project/render.py):
 //   [{"volume_db", "pan", "mute", "chain": [{"bundle", "class_name"?, "preset"?, "params"?}],
@@ -651,7 +701,7 @@ static void registerBridgedPlugins (const juce::ValueTree& state, PlughostFormat
 //               | {"type": "audio", "start", "length", "offset", "file"}]}]
 // Times are beats; note starts are relative to their clip. A track's whole device chain runs
 // as ONE bridged plugin (one helper). Tracks use the spec's -3 dB constant-power pan law.
-static bool buildProjectTracks (te::Edit& edit, const juce::Array<juce::var>& spec, PlughostFormat& format, te::PluginManager& pm)
+static bool buildProjectTracks (te::Edit& edit, const juce::Array<juce::var>& spec)
 {
     auto tracks = te::getAudioTracks (edit);
     const auto time = [&edit] (double beats) { return edit.tempoSequence.toTime (te::BeatPosition::fromBeats (beats)); };
@@ -691,15 +741,8 @@ static bool buildProjectTracks (te::Edit& edit, const juce::Array<juce::var>& sp
 
         if (auto* chain = t["chain"].getArray(); chain != nullptr && ! chain->isEmpty())
         {
-            auto* job = new juce::DynamicObject();
-            const juce::var jobVar (job);
-            job->setProperty ("realtime", false);
-            job->setProperty ("slots", t["chain"]);
-            job->setProperty ("class_name", "chain");
-            juce::OwnedArray<juce::PluginDescription> found;
-            format.findAllTypesForFile (found, "plughost:" + juce::JSON::toString (jobVar, true));
-            pm.knownPluginList.addType (*found[0]);
-            auto plugin = edit.getPluginCache().createNewPlugin (te::ExternalPlugin::xmlTypeName, *found[0]);
+            auto plugin = edit.getPluginCache().createNewPlugin (te::ExternalPlugin::xmlTypeName,
+                                                                 PlughostFormat::describe (PlughostFormat::chainId (t["chain"], false)));
             track->pluginList.insertPlugin (plugin, 0, nullptr);
             auto* ext = dynamic_cast<te::ExternalPlugin*> (plugin.get());
             auto* inst = ext != nullptr ? dynamic_cast<PlughostInstance*> (ext->getAudioPluginInstance()) : nullptr;
@@ -712,16 +755,8 @@ static bool buildProjectTracks (te::Edit& edit, const juce::Array<juce::var>& sp
                 {
                     const auto list = inst->parameters (slot);
                     for (auto& w : wanted->getProperties())
-                    {
-                        const auto key = w.name.toString();
-                        bool done = false;
-                        if (auto* params = list.getArray())
-                            for (auto& p : *params)
-                                if (! done && (p["title"].toString() == key || "#" + p["id"].toString() == key))
-                                    done = inst->setParameter (slot, (juce::int64) p["id"], (double) w.value);
-                        if (! done)
-                            return std::cerr << "track " << i << " device " << slot << ": no parameter " << key << "\n", false;
-                    }
+                        if (! inst->setParameter (slot, list, w.name.toString(), (double) w.value))
+                            return std::cerr << "track " << i << " device " << slot << ": no parameter " << w.name.toString() << "\n", false;
                 }
         }
 
@@ -747,7 +782,7 @@ int run (const juce::var& job)
     PlughostInstance::latencyQuanta = job.getProperty ("latency_quanta", 1);
 
     WorkgroupBroker broker;   // before the engine: it outlives every helper
-    te::Engine engine { "bridge_probe", std::make_unique<HeadlessUI>(), std::make_unique<te::EngineBehaviour>() };
+    te::Engine engine { "bridge_probe", std::make_unique<HeadlessUI>(), std::make_unique<BridgeBehaviour>() };
     // double-precision sums at mix points; set either way so a stored setting never leaks in
     engine.getPropertyStorage().setProperty (te::SettingID::use64Bit, (bool) job.getProperty ("sum_64bit", false));
     auto& pm = engine.getPluginManager();
@@ -816,7 +851,14 @@ int run (const juce::var& job)
         hosted.initialise (p);
     }
 
-    // The chain each track gets: `chain` entries, or the single bundle/class_name.
+    // Where the edit comes from. "load_edit": a saved edit file, played as it is (tracks,
+    // clips, plugins and their state all come from the file). "project_tracks": a compiled
+    // native project. Otherwise the benchmark edit: N identical tracks built from the job.
+    const bool loading = job.hasProperty ("load_edit");
+    const auto* projectTracks = job["project_tracks"].getArray();
+    const bool benchEdit = ! loading && projectTracks == nullptr;
+
+    // The chain each benchmark track gets: `chain` entries, or the single bundle/class_name.
     juce::Array<juce::var> chain;
     if (auto* c = job["chain"].getArray()) chain = *c;
     else
@@ -830,30 +872,21 @@ int run (const juce::var& job)
     // Plugin descriptions per track: ONE bridged plugin running the whole chain in one helper,
     // or one in-process VST3 per chain entry (the control).
     juce::Array<juce::PluginDescription> descs;
-    if (job.hasProperty ("load_edit"))
+    if (benchEdit && kind == "bridge")
     {
-        // a saved edit names its own plugins
-    }
-    else if (kind == "bridge")
-    {
-        auto* spec = new juce::DynamicObject();
-        const juce::var specVar (spec);
-        spec->setProperty ("realtime", mode == "realtime");
         if (job["chain"].isArray())
-        {
-            spec->setProperty ("slots", job["chain"]);
-            spec->setProperty ("class_name", "chain");
-        }
+            descs.add (PlughostFormat::describe (PlughostFormat::chainId (job["chain"], mode == "realtime")));
         else
         {
+            auto* spec = new juce::DynamicObject();
+            const juce::var specVar (spec);
+            spec->setProperty ("realtime", mode == "realtime");
             spec->setProperty ("format", "vst3");
             spec->setProperty ("bundle", job["bundle"]);
             spec->setProperty ("class_name", job["class_name"]);
             if (job.hasProperty ("component_state")) spec->setProperty ("component_state", job["component_state"]);
+            descs.add (PlughostFormat::describe ("plughost:" + juce::JSON::toString (specVar, true)));
         }
-        juce::OwnedArray<juce::PluginDescription> found;
-        plughostFormat->findAllTypesForFile (found, "plughost:" + juce::JSON::toString (specVar, true));
-        descs.add (*found[0]);
         if (int par = job.getProperty ("prespawn_parallel", 0); par > 0)
         {
             const auto t0 = Clock::now();
@@ -864,7 +897,7 @@ int run (const juce::var& job)
                 std::cerr << "prespawn: " << plughostFormat->prespawnErrors[0] << "\n";
         }
     }
-    else
+    else if (benchEdit)
     {
         for (auto& entry : chain)
         {
@@ -877,28 +910,22 @@ int run (const juce::var& job)
             if (match == nullptr)
                 return std::cerr << "no VST3 class in " << entry["bundle"].toString() << "\n", 1;
             descs.add (*match);
+            pm.knownPluginList.addType (*match);   // in-process plugins are found through the list
         }
     }
-    for (auto& d : descs) pm.knownPluginList.addType (d);
 
-    // "load_edit": play a saved edit file as it is (tracks, clips, plugins and their state
-    // all come from the file) instead of building one from the job.
-    const bool loading = job.hasProperty ("load_edit");
     const auto role = mode == "realtime" ? te::Edit::EditRole::forEditing : te::Edit::EditRole::forRendering;
-    const auto loaded = loading ? te::loadValueTree (juce::File (job["load_edit"].toString()), true) : juce::ValueTree();
-    registerBridgedPlugins (loaded, *plughostFormat, pm);
-    auto edit = loading ? te::Edit::createEditForExamining (engine, loaded, role)
+    auto edit = loading ? te::Edit::createEditForExamining (engine, te::loadValueTree (juce::File (job["load_edit"].toString()), true), role)
                         : te::Edit::createSingleTrackEdit (engine, role);
     if (edit == nullptr)
         return std::cerr << "could not create or load the edit\n", 1;
-    const auto* projectTracks = job["project_tracks"].getArray();
     if (! loading)
     {
         edit->ensureNumberOfAudioTracks (projectTracks != nullptr ? projectTracks->size() : numTracks);
         edit->tempoSequence.getTempo (0)->setBpm (tempo);
         edit->getMasterVolumePlugin()->setVolumeDb (0.0f);
     }
-    if (projectTracks != nullptr && ! buildProjectTracks (*edit, *projectTracks, *plughostFormat, pm))
+    if (projectTracks != nullptr && ! buildProjectTracks (*edit, *projectTracks))
         return 1;
 
     juce::MemoryBlock comp;
@@ -907,8 +934,8 @@ int run (const juce::var& job)
     const bool audioSource = job.hasProperty ("audio_file");
 
     const auto tBuild = Clock::now();
-    auto tracks = loading || projectTracks != nullptr ? juce::Array<te::AudioTrack*>() : te::getAudioTracks (*edit);
-    for (auto* track : tracks)
+    if (benchEdit)
+    for (auto* track : te::getAudioTracks (*edit))
     {
         if (audioSource)
         {
@@ -946,8 +973,9 @@ int run (const juce::var& job)
     outFile.deleteFile();
     report->setProperty ("mode", mode);
     report->setProperty ("plugin", kind);
-    report->setProperty ("tracks", numTracks);
-    report->setProperty ("plugins_per_track", descs.size());
+    report->setProperty ("tracks", te::getAudioTracks (*edit).size());
+    if (benchEdit)
+        report->setProperty ("plugins_per_track", descs.size());
 
     // "set_params": [{"slot", "title", "value"}] applied to every bridged plugin (value 0..1).
     if (auto* sets = job["set_params"].getArray())
@@ -955,28 +983,16 @@ int run (const juce::var& job)
             for (auto& s : *sets)
             {
                 const int slot = s.getProperty ("slot", 0);
-                bool done = false;
-                const auto list = inst->parameters (slot);   // keeps the array alive
-                if (auto* params = list.getArray())
-                    for (auto& p : *params)
-                        if (p["title"].toString() == s["title"].toString())
-                            done = inst->setParameter (slot, (juce::int64) p["id"], (double) s["value"]);
-                if (! done)
+                if (! inst->setParameter (slot, inst->parameters (slot), s["title"].toString(), (double) s["value"]))
                     return std::cerr << "could not set parameter " << s["title"].toString() << "\n", 1;
             }
     if ((bool) job.getProperty ("list_params", false) && ! PlughostInstance::instances().isEmpty())
         report->setProperty ("params", PlughostInstance::instances().getFirst()->parameters (0));
-    // "add_note": one more note in the first MIDI clip (the one-note-edit diff measurement).
+    // "add_note": one more note in the first MIDI clip (bridge_bench.py's edit_format check).
     if ((bool) job.getProperty ("add_note", false))
-        for (auto* track : te::getAudioTracks (*edit))
-            for (auto* clip : track->getClips())
-                if (auto* midi = dynamic_cast<te::MidiClip*> (clip))
-                {
-                    midi->getSequence().addNote (60, te::BeatPosition::fromBeats (0.5),
-                                                 te::BeatDuration::fromBeats (0.25), 90, 0, nullptr);
-                    goto noteAdded;
-                }
-    noteAdded:
+        if (auto* midi = firstMidiClip (*edit))
+            midi->getSequence().addNote (60, te::BeatPosition::fromBeats (0.5),
+                                         te::BeatDuration::fromBeats (0.25), 90, 0, nullptr);
     // "save_edit": write the edit, with every plugin's state flushed into it, as XML.
     if (job.hasProperty ("save_edit"))
     {

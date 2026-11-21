@@ -103,6 +103,14 @@ def test_plugin_state_survives_saving_and_loading_the_edit(tmp_path):
     assert res["loaded_identical"]
 
 
+@pytest.mark.skipif(not state_ready, reason="bridge_probe / helper not built, or a STATE_CHAIN plugin missing")
+def test_tracktion_edit_xml_fails_the_project_format_gate(tmp_path):
+    """The reason daw_project has its own format: the gate is 0 changed lines on a round trip
+    and at most 3 for one note."""
+    res = bb.edit_format(tmp_path)
+    assert res["ok"] and res["round_trip_changed_lines"] > 3 and res["one_note_changed_lines"] > 3
+
+
 @pytest.mark.skipif(not ready, reason="bridge_probe / plughost helper not built, or Serum 2 missing")
 def test_offline_render_through_bridge_is_bit_identical(tmp_path):
     res = bb.null(tmp_path)

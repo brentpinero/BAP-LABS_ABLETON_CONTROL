@@ -51,7 +51,7 @@ pub struct Bridge {
     outputs: usize,
     sr: f64,
     snapshot: Option<Vec<ChainSlot>>,
-    state: Vec<u8>,   // the last ph_state_save result, owned here for the caller to copy
+    lent: Vec<u8>,    // bytes handed to the caller (state or parameter JSON); valid until the next lend
     produced: Events,
     error: std::ffi::CString,
 }
@@ -238,7 +238,7 @@ fn open(helper: &Path, job: &Job) -> Result<Bridge, String> {
     Ok(Bridge {
         chain, plugins, name, vendor: infos[0].vendor.clone(), instrument,
         inputs: if instrument { 0 } else { outputs }, outputs, sr: job.sr,
-        snapshot: None, state: Vec::new(), produced: Events::for_block(), error: Default::default(),
+        snapshot: None, lent: Vec::new(), produced: Events::for_block(), error: Default::default(),
     })
 }
 
@@ -257,6 +257,18 @@ impl Bridge {
     fn fail(&mut self, msg: String) -> i32 {
         self.error = std::ffi::CString::new(msg.replace('\0', " ")).unwrap_or_default();
         -1
+    }
+
+    /// Keeps `bytes` alive for the caller to copy; null (with the error set) on failure.
+    fn lend(&mut self, bytes: Result<Vec<u8>, String>, len_out: *mut usize) -> *const u8 {
+        match bytes {
+            Ok(bytes) => {
+                self.lent = bytes;
+                if !len_out.is_null() { unsafe { *len_out = self.lent.len() } }
+                self.lent.as_ptr()
+            }
+            Err(e) => { self.fail(e); std::ptr::null() }
+        }
     }
 }
 
@@ -395,17 +407,13 @@ pub extern "C" fn ph_snapshot(b: *mut Bridge) -> i32 {
 #[unsafe(no_mangle)]
 pub extern "C" fn ph_parameters_json(b: *mut Bridge, slot: u32, len_out: *mut usize) -> *const u8 {
     let b = unsafe { &mut *b };
-    match b.chain.parameters(slot as usize) {
-        Ok(params) => {
-            let list: Vec<_> = params.iter().map(|(p, value)| serde_json::json!({
-                "id": p.id, "title": p.title, "units": p.units, "value": value,
-                "default": p.default_value, "steps": p.step_count})).collect();
-            b.state = serde_json::Value::Array(list).to_string().into_bytes();
-            if !len_out.is_null() { unsafe { *len_out = b.state.len() } }
-            b.state.as_ptr()
-        }
-        Err(e) => { b.fail(describe(&e)); std::ptr::null() }
-    }
+    let json = b.chain.parameters(slot as usize).map_err(|e| describe(&e)).map(|params| {
+        let list: Vec<_> = params.iter().map(|(p, value)| serde_json::json!({
+            "id": p.id, "title": p.title, "units": p.units, "value": value,
+            "default": p.default_value, "steps": p.step_count})).collect();
+        serde_json::Value::Array(list).to_string().into_bytes()
+    });
+    b.lend(json, len_out)
 }
 
 /// Sets one parameter (normalized 0..1), as an edit in the plugin's own editor would.
@@ -420,14 +428,7 @@ pub extern "C" fn ph_set_parameter(b: *mut Bridge, slot: u32, id: u64, value: f6
 pub extern "C" fn ph_state_save(b: *mut Bridge, len_out: *mut usize) -> *const u8 {
     let b = unsafe { &mut *b };
     let presets: Result<Vec<_>, _> = (0..b.plugins.len()).map(|i| b.chain.export_preset(i)).collect();
-    match presets {
-        Ok(p) => {
-            b.state = pack_state(&p);
-            if !len_out.is_null() { unsafe { *len_out = b.state.len() } }
-            b.state.as_ptr()
-        }
-        Err(e) => { b.fail(describe(&e)); std::ptr::null() }
-    }
+    b.lend(presets.map(|p| pack_state(&p)).map_err(|e| describe(&e)), len_out)
 }
 
 /// Restores a ph_state_save blob into the same chain of plugins.

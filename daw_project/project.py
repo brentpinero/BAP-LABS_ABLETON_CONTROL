@@ -5,8 +5,9 @@ A project is a directory:
     project.jsonl      one entity per line, canonical order, UTF-8
     blobs/<sha256>     plugin state and other binary data, named by content hash
 
-Why JSON Lines: Tracktion's own edit XML changes 54 of 100 lines on a no-op load -> save and
-55 lines for one added note (measured 2026-11-21), and keeps plugin state inline as base64.
+Why JSON Lines: Tracktion's own edit XML changes 48 of 100 lines on a no-op load -> save and
+49 lines for one added note (bridge_bench.py --only edit_format, 2026-11-21), and keeps
+plugin state inline as base64.
 Here every entity is one line with a stable ID, so a one-note edit is a one-line diff, and
 there is exactly one way to write a project, so load -> save is byte-identical.
 
@@ -39,24 +40,33 @@ import secrets
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Dict, Iterator, List, Optional
+from typing import Any, Dict, Iterator, List, NamedTuple, Optional
 
 FORMAT = 1
 FILE = "project.jsonl"
 
-# kind -> (file order, id prefix, {required field: type}, {reference field: kind it points to},
-#          fields that order its lines within the kind)
+class Kind(NamedTuple):
+    rank: int            # file order of the kind
+    prefix: str          # of generated ids
+    required: dict       # field -> type
+    refs: dict           # reference field -> the kind it points to
+    order_by: tuple      # fields that order its lines within the kind
+    defaults: dict = {}  # fields a new record gets unless given
+
+
 _NUM = (int, float)
-SCHEMA: Dict[str, tuple] = {
-    "project": (0, "", {"format": int, "tempo": _NUM, "time_sig": list}, {}, ()),
-    "track":   (1, "t", {"name": str, "order": _NUM}, {}, ("order",)),
-    "device":  (2, "d", {"track": str, "order": _NUM, "plugin": dict}, {"track": "track"}, ("track", "order")),
-    "clip":    (3, "c", {"track": str, "start": _NUM, "length": _NUM, "type": str}, {"track": "track"},
-                ("track", "start")),
-    "note":    (4, "n", {"clip": str, "start": _NUM, "length": _NUM, "pitch": int, "velocity": int},
-                {"clip": "clip"}, ("clip", "start", "pitch")),
+SCHEMA: Dict[str, Kind] = {
+    "project": Kind(0, "", {"format": int, "tempo": _NUM, "time_sig": list}, {}, ()),
+    "track":   Kind(1, "t", {"name": str, "order": _NUM}, {}, ("order",),
+                    {"volume_db": 0.0, "pan": 0.0, "mute": False}),
+    "device":  Kind(2, "d", {"track": str, "order": _NUM, "plugin": dict}, {"track": "track"}, ("track", "order")),
+    "clip":    Kind(3, "c", {"track": str, "start": _NUM, "length": _NUM, "type": str}, {"track": "track"},
+                    ("track", "start")),
+    "note":    Kind(4, "n", {"clip": str, "start": _NUM, "length": _NUM, "pitch": int, "velocity": int},
+                    {"clip": "clip"}, ("clip", "start", "pitch")),
 }
-DEFAULTS = {"track": {"volume_db": 0.0, "pan": 0.0, "mute": False}}
+# kinds something else can refer to: only removing one of these can orphan other records
+_REFERENCED = {target for kind in SCHEMA.values() for target in kind.refs.values()}
 
 
 class ProjectError(ValueError):
@@ -71,22 +81,21 @@ def _line(record: dict) -> str:
 
 
 def _sort_key(record: dict) -> tuple:
-    rank, _, _, _, order_by = SCHEMA[record["kind"]]
-    return (rank, *(record[f] for f in order_by), record["id"])
+    kind = SCHEMA[record["kind"]]
+    return (kind.rank, *(record[f] for f in kind.order_by), record["id"])
 
 
 def _check(record: dict, records: Dict[str, dict]) -> None:
     kind, rid = record.get("kind"), record.get("id")
     if kind not in SCHEMA or not isinstance(rid, str) or not rid:
         raise ProjectError(f"record needs a known kind and an id: {record!r}")
-    _, _, required, refs, _ = SCHEMA[kind]
-    for name, types in required.items():
+    for name, types in SCHEMA[kind].required.items():
         value = record.get(name)
         if not isinstance(value, types) or isinstance(value, bool):
             raise ProjectError(f"{rid}: field {name!r} missing or not {types}")
         if isinstance(value, float) and not math.isfinite(value):
             raise ProjectError(f"{rid}: field {name!r} is not finite")
-    for name, target in refs.items():
+    for name, target in SCHEMA[kind].refs.items():
         if records.get(record[name], {}).get("kind") != target:
             raise ProjectError(f"{rid}: {name} {record[name]!r} is not a {target}")
 
@@ -98,7 +107,6 @@ class Change:
     label: str
     before: Dict[str, Optional[dict]] = field(default_factory=dict)
     after: Dict[str, Optional[dict]] = field(default_factory=dict)
-    dry_run: bool = False
 
     def diff(self) -> str:
         """The change as it will appear in the file: '-' old lines, '+' new lines."""
@@ -166,9 +174,10 @@ class Project:
 
     def query(self, kind: Optional[str] = None, limit: Optional[int] = None, **where: Any) -> List[dict]:
         """Records of `kind` whose fields equal `where`, in file order (copies)."""
-        found = (dict(r) for r in sorted(self.records.values(), key=_sort_key)
-                 if (kind is None or r["kind"] == kind) and all(r.get(k) == v for k, v in where.items()))
-        return list(found) if limit is None else [r for _, r in zip(range(limit), found)]
+        found = sorted((r for r in self.records.values()
+                        if (kind is None or r["kind"] == kind) and all(r.get(k) == v for k, v in where.items())),
+                       key=_sort_key)
+        return [dict(r) for r in found[:limit]]
 
     # ---- change (inside a transaction) --------------------------------------------------
     def _writable(self) -> None:
@@ -182,9 +191,9 @@ class Project:
         rid = id or self._new_id(kind)
         if rid in self.records:
             raise ProjectError(f"id {rid!r} already exists")
-        if "order" in SCHEMA[kind][2] and "order" not in fields:
+        if "order" in SCHEMA[kind].required and "order" not in fields:
             fields["order"] = self._next_order(kind, fields)
-        self.records[rid] = {"kind": kind, "id": rid, **DEFAULTS.get(kind, {}), **fields}
+        self.records[rid] = {"kind": kind, "id": rid, **SCHEMA[kind].defaults, **fields}
         return rid
 
     def set(self, rid: str, **fields: Any) -> None:
@@ -198,12 +207,11 @@ class Project:
         self._writable()
         if rid == "project":
             raise ProjectError("the project record cannot be removed")
-        doomed, grew = {rid}, True
+        doomed, grew = {rid}, self.records[rid]["kind"] in _REFERENCED
         while grew:
             grew = False
             for r in self.records.values():
-                refs = SCHEMA[r["kind"]][3]
-                if r["id"] not in doomed and any(r[f] in doomed for f in refs):
+                if r["id"] not in doomed and any(r[f] in doomed for f in SCHEMA[r["kind"]].refs):
                     doomed.add(r["id"])
                     grew = True
         for d in doomed:
@@ -213,12 +221,12 @@ class Project:
         # random, so two people (or agents) adding in parallel branches never collide or
         # touch a shared counter line
         while True:
-            rid = SCHEMA[kind][1] + secrets.token_hex(4)
+            rid = SCHEMA[kind].prefix + secrets.token_hex(4)
             if rid not in self.records:
                 return rid
 
     def _next_order(self, kind: str, fields: dict) -> float:
-        scope = SCHEMA[kind][4][:-1]                       # e.g. a device is ordered within its track
+        scope = SCHEMA[kind].order_by[:-1]                     # e.g. a device is ordered within its track
         peers = [r["order"] for r in self.records.values()
                  if r["kind"] == kind and all(r.get(f) == fields.get(f) for f in scope)]
         return float(max(peers) + 1) if peers else 0.0
@@ -231,19 +239,24 @@ class Project:
         if self._open is not None:
             raise ProjectError("a transaction is already open")
         self._open = dict(self.records)                    # records are replaced, never mutated
-        change = Change(author, label, dry_run=dry_run)
+        change = Change(author, label)
         try:
             yield change
-            self.validate()
+            # records are replaced, never mutated, so identity finds what was touched. Checking
+            # only those is enough: removal cascades, and a changed reference is a touched record.
+            touched = [rid for rid in self._open.keys() | self.records.keys()
+                       if self._open.get(rid) is not self.records.get(rid)]
+            for rid in sorted(touched):
+                old, new = self._open.get(rid), self.records.get(rid)
+                if old != new:
+                    change.before[rid], change.after[rid] = old, new
+                    if new is not None:
+                        _check(new, self.records)
         except BaseException:
             self.records = self._open
             raise
         finally:
             before, self._open = self._open, None
-        for rid in sorted(before.keys() | self.records.keys()):
-            old, new = before.get(rid), self.records.get(rid)
-            if old != new:
-                change.before[rid], change.after[rid] = old, new
         if dry_run:
             self.records = before
         elif change.before:
@@ -284,11 +297,16 @@ def put_blob(directory: str | Path, data: bytes) -> str:
     return f"sha256:{digest}"
 
 
-def get_blob(directory: str | Path, ref: str) -> bytes:
+def blob_path(directory: str | Path, ref: str) -> Path:
     scheme, _, digest = ref.partition(":")
     if scheme != "sha256" or len(digest) != 64 or not all(c in "0123456789abcdef" for c in digest):
         raise ProjectError(f"not a blob reference: {ref!r}")
-    data = (Path(directory) / "blobs" / digest).read_bytes()
-    if hashlib.sha256(data).hexdigest() != digest:
-        raise ProjectError(f"blob {digest[:12]} is damaged")
+    return Path(directory) / "blobs" / digest
+
+
+def get_blob(directory: str | Path, ref: str) -> bytes:
+    path = blob_path(directory, ref)
+    data = path.read_bytes()
+    if hashlib.sha256(data).hexdigest() != path.name:
+        raise ProjectError(f"blob {path.name[:12]} is damaged")
     return data

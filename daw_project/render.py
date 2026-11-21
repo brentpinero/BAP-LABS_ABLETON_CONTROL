@@ -27,7 +27,7 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 sys.path.insert(0, str(ROOT))
 
-from project import Project, ProjectError, get_blob  # noqa: E402
+from project import Project, ProjectError, blob_path, get_blob  # noqa: E402
 
 ENGINE = ROOT / "build/bridge_probe/bridge_probe_artefacts/Release/bridge_probe"
 HELPER = Path(os.environ.get("PLUGHOST_HELPER") or ROOT / "build/host_rs/PlughostHelper.app/Contents/MacOS/plughost-helper")
@@ -38,19 +38,24 @@ def compile_job(project: Project, directory: str | Path, seconds: Optional[float
     """The engine job for a project. Times stay in beats; the engine applies the tempo."""
     directory = Path(directory)
     head = project.get("project")
+    # one pass over the document (already in file order), grouped by what each record belongs to
+    children: dict = {}
+    for record in project.query():
+        owner = record.get("clip") if record["kind"] == "note" else record.get("track")
+        children.setdefault((record["kind"], owner), []).append(record)
     tracks, end_beats = [], 0.0
-    for track in project.query("track"):
+    for track in children.get(("track", None), []):
         chain = []
-        for device in project.query("device", track=track["id"]):
+        for device in children.get(("device", track["id"]), []):
             slot = {k: v for k, v in device["plugin"].items() if k in ("format", "bundle", "class_name", "au")}
             if device.get("state"):
                 get_blob(directory, device["state"])                        # exists and is intact
-                slot["preset"] = str(directory / "blobs" / device["state"].split(":")[1])
+                slot["preset"] = str(blob_path(directory, device["state"]))
             if device.get("params"):
                 slot["params"] = device["params"]                           # {title or "#id": 0..1}
             chain.append(slot)
         clips = []
-        for clip in project.query("clip", track=track["id"]):
+        for clip in children.get(("clip", track["id"]), []):
             out = {"type": clip["type"], "start": clip["start"], "length": clip["length"]}
             if clip["type"] == "audio":
                 file = Path(clip.get("file", ""))
@@ -58,7 +63,7 @@ def compile_job(project: Project, directory: str | Path, seconds: Optional[float
                 out["offset"] = clip.get("offset", 0.0)
             elif clip["type"] == "midi":
                 out["notes"] = [[n["pitch"], n["start"], n["length"], n["velocity"]]
-                                for n in project.query("note", clip=clip["id"])]
+                                for n in children.get(("note", clip["id"]), [])]
             else:
                 raise ProjectError(f"{clip['id']}: unknown clip type {clip['type']!r}")
             clips.append(out)
@@ -89,14 +94,23 @@ def render(directory: str | Path, out_wav: str | Path, seconds: Optional[float] 
     out_wav.unlink(missing_ok=True)                        # Tracktion's writer appends to an existing file
     job_path = out_wav.with_suffix(".job.json")
     job_path.write_text(json.dumps(job))
-    run = subprocess.run([str(ENGINE), str(job_path)], capture_output=True, text=True, timeout=timeout)
+    try:
+        run = subprocess.run([str(ENGINE), str(job_path)], capture_output=True, text=True, timeout=timeout)
+    except subprocess.TimeoutExpired:
+        return {"ok": False, "error": f"engine timed out after {timeout} s"}
     if run.returncode != 0 or not out_wav.exists():
         return {"ok": False, "error": run.stderr.strip()[-600:] or f"engine exit {run.returncode}"}
+    # the engine's own report: a helper that failed mid-render plays silence, it does not exit
+    report = next((json.loads(line) for line in run.stdout.splitlines() if line.startswith("{")), {})
+    failed = sum(b.get("errors", 0) + b.get("state_errors", 0) for b in report.get("bridged", []))
+    if failed:
+        return {"ok": False, "error": f"{failed} plugin host errors during the render", "output": str(out_wav)}
     audio, sr = sf.read(out_wav, dtype="float64", always_2d=True)
     return {"ok": True, "output": str(out_wav), "sample_rate": sr, "tracks": len(job["project_tracks"]),
             "analysis": analyze(audio, sr)}
 
 
 if __name__ == "__main__":
-    print(json.dumps(render(sys.argv[1], sys.argv[2]), indent=1))
-    raise SystemExit(0)
+    result = render(sys.argv[1], sys.argv[2])
+    print(json.dumps(result, indent=1))
+    raise SystemExit(0 if result["ok"] else 1)

@@ -575,27 +575,36 @@ What Phase 0 changed in the spec, from measurement rather than assumption: the d
 - **Engine binding (`render.py`):** a project compiles to one engine job and renders offline through the patched Tracktion with each track's devices in a plughost helper, returning integrated LUFS, true peak and the 7-band spectrum in the same call.
   - A parameter edit in the document is one line out, one line in, and changes the render; undo gives back the **same samples**.
 - **Code-mode API (2026-11-29), `daw_project/agent.py`, `song.py`, `mcp_server.py`.**
-  - **Two tools:** `search_api` and `execute`. What a model is given up front is **about 365 tokens** (1,504 characters; gate ≤ 2,000). `search_api` is generated from the docstrings of the 27 `song` methods.
+  - **Two tools:** `search_api` and `execute`. What a model is given up front is **under 400 tokens** (gate ≤ 2,000). `search_api` is generated from the docstrings of the `song` methods.
   - **`execute`** runs the agent's Python in a child process under macOS `sandbox-exec` (no network, no file writes, a time limit). One script is one attributed transaction with dry-run and the changed project lines in the reply. Undo history is saved in the project, so undo works across calls.
   - **The engine stays outside the sandbox:** the script asks the trusted parent to render over a pipe, so one script can edit, render the uncommitted edit, and read LUFS, true peak, spectrum, per-track stems, and the delta from the previous render.
   - **What the parent trusts from a script is one thing: the new document,** and only once it loads and every preset reference resolves to a stored blob. The parent derives the undo history itself (it replays the script's undo/redo steps and records whatever else differs), and it only lets the engine load plugins from the system plugin folders.
   - **Cost at song scale (42,771 records, 4.3 MB):** a call takes 0.75–1 s (process start plus loading the song); quantizing all 420 clips in one script takes 6 s. The history file is capped at about 5 MB.
   - **Gotcha:** Tracktion writes no file when a render is completely silent; `render.py` reports that as a successful silent render (`silent: true`), which matters for stems of tracks with no sound.
-  - **Migration list (`migration.py`), the gate's "77 behaviours":** the catalog has 75 distinct tools. **40 are reproduced** (each is a script the tests run through `execute`), **7 are obsolete by design** (UI selection, layout, save, raw keystrokes), and **28 wait on features**:
+  - **Migration list (`migration.py`), the gate's "77 behaviours":** the catalog has 75 distinct tools. Each reproduced one is a script the tests run through `execute`.
 
-    | Missing feature | Old tools blocked |
-    |---|---|
-    | Realtime transport and clip launching | 6 |
-    | Group tracks | 4 |
-    | Return tracks and sends | 4 |
-    | Warp, pitch and loop on audio clips (Phase 3) | 4 |
-    | Preset library | 2 |
-    | Devices on the master | 2 |
-    | Freeze and flatten | 2 |
-    | Routing, joining clips, reversing audio, plugin windows | 1 each |
+    | Date | Reproduced | Obsolete by design | Waiting on a feature |
+    |---|---|---|---|
+    | 2026-11-29, first cut | 40 | 7 | 28 |
+    | 2026-11-29, mixing structure and clip tools | **57** | 7 | **11** |
 
-  - **Gate status:** tool count (2 of ≤ 5) and description size pass; behaviour coverage is 47 of 75, so the gate is **not yet met**.
-- **Not yet built:** the 28 behaviours above, automation in the model, `.als` import, DAWproject export, a real engine binary in place of `bridge_probe`, and restricting what sandboxed code can read (it can read any file the user can).
+    The 11 left: realtime transport and clip launching (6), warp, pitch and loop on audio clips (4, Phase 3), plugin windows (1, Phase 6).
+  - **Gate status:** tool count (2 of ≤ 5) and description size (about 388 tokens for 36 methods) pass; behaviour coverage is 64 of 75, so the gate is **not yet met**.
+- **Mixing structure (2026-11-29), measured against flat equivalents (`test_render.py`):** group tracks, return tracks with sends, and devices on the master.
+
+  | Check | Null (dBFS) |
+  |---|---|
+  | Group fader at −6 dB vs each member at −6 dB | −156.5 |
+  | Muted group vs the remaining track alone | exact |
+  | Send at 0 dB / −6 dB to an empty return vs the track +6.02 / +3.53 dB louder | −147.0 / −150.5 |
+  | A delay on the master vs the same delay on the only track | −156.5 |
+  | Master volume −6 dB vs the track at −6 dB | −162.6 |
+
+  - **In the document:** `track.type` ("group", "return"), `track.parent`, one `send` record per track-and-return pair, and devices whose `track` is `"project"` for the master chain. Removing a group or a return removes what hangs off it.
+  - **Decision [I]: groups and returns are transparent at centre.** The −3 dB pan law applies to every fader in Tracktion, so a bus would drop already-panned signal by 3 dB. Buses get 3.01 dB of make-up (0 dB centre, +3 dB hard-panned).
+  - **Gotchas:** Tracktion's renderer skips master plugins unless `useMasterPlugins` is set. Solo keeps the groups above a soloed track and every return audible.
+- **Freeze, flatten, join, reverse, presets (2026-11-29):** a frozen or flattened track nulls against the live one below −100 dBFS with its fader, pan and sends still working, and unfreeze restores the project file byte for byte. MIDI clips join in the document; audio reverses into a new file in the project's `audio/` folder; installed `.vstpreset` files are listed for `add_device`.
+- **Not yet built:** the 11 behaviours above, automation in the model, `.als` import, DAWproject export, a real engine binary in place of `bridge_probe`, stems for groups and returns, one engine process for all stems, and restricting what sandboxed code can read (it can read any file the user can).
 
 ### Phase 3: Musical model (3 months)
 

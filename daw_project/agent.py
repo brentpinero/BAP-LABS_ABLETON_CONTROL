@@ -34,6 +34,7 @@ RUNNER = Path(__file__).resolve().parent / "agent_runner.py"
 SANDBOX_EXEC = "/usr/bin/sandbox-exec"
 # last matching rule wins: everything readable and runnable, nothing written, nothing sent
 SANDBOX_PROFILE = '(version 1)(allow default)(deny network*)(deny file-write*)(allow file-write* (literal "/dev/null"))'
+HOST_OPS = ("render", "plugin_parameters", "freeze_audio", "reverse_audio")   # what a script may ask of LocalHost
 DIFF_LIMIT = 200
 MAX_NEW_BLOB_BYTES = 256 * 1024 * 1024       # presets one script may add
 
@@ -73,7 +74,8 @@ def _show(p: inspect.Parameter) -> str:
     """One parameter as an agent should read it: name, type, default (annotations are strings here)."""
     stars = {p.VAR_POSITIONAL: "*", p.VAR_KEYWORD: "**"}.get(p.kind, "")
     kind = "" if p.annotation is p.empty or stars else f": {p.annotation}"
-    return f"{stars}{p.name}{kind}" + ("" if p.default is p.empty else f" = {p.default!r}")
+    default = json.dumps(p.default) if isinstance(p.default, str) else repr(p.default)      # "Group", not 'Group'
+    return f"{stars}{p.name}{kind}" + ("" if p.default is p.empty else f" = {default}")
 
 
 def search_api(query: str = "", limit: int = 8) -> List[dict]:
@@ -162,6 +164,15 @@ class LocalHost:
             last_path.write_text(json.dumps({**last, **now}))
         return result
 
+    def freeze_audio(self, document: str, track: str) -> dict:
+        project = Project.loads(document)
+        for device in project.query("device", track=track):
+            _check_bundle(device["plugin"])
+        return rd.freeze_audio(project, self.directory, track)
+
+    def reverse_audio(self, file: str, offset_s: float, length_s: float) -> str:
+        return rd.reverse_audio(self.directory, file, offset_s, length_s)
+
     def plugin_parameters(self, plugin: dict) -> list:
         _check_bundle(plugin)
         key = hashlib.sha256(json.dumps(plugin, sort_keys=True).encode()).hexdigest()[:16]
@@ -194,8 +205,6 @@ def execute(directory: str | Path, code: str, author: str = "agent", label: str 
     watchdog = threading.Timer(timeout, child.kill)
     watchdog.start()
     host, done = LocalHost(directory, dry_run), None
-    requests = {"render": lambda m: host.render(m["document"], m["stems"], m["seconds"]),
-                "plugin_parameters": lambda m: host.plugin_parameters(m["plugin"])}
     try:
         child.stdin.write(json.dumps({"code": code}) + "\n")
         child.stdin.flush()
@@ -205,8 +214,10 @@ def execute(directory: str | Path, code: str, author: str = "agent", label: str 
                 done = message
                 break
             try:
-                reply = {"value": requests[message["op"]](message)}
-            except (ProjectError, OSError, ValueError, KeyError) as e:
+                if message["op"] not in HOST_OPS:
+                    raise ProjectError(f"no engine operation {message['op']!r}")
+                reply = {"value": getattr(host, message["op"])(*message["args"])}
+            except (ProjectError, OSError, ValueError, KeyError, TypeError) as e:
                 reply = {"raise": f"{type(e).__name__}: {e}"}        # raised inside the script
             child.stdin.write(json.dumps(reply) + "\n")
             child.stdin.flush()

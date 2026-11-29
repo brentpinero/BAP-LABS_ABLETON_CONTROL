@@ -2,7 +2,7 @@
 agent_runner.py — runs one agent script against a project. Started by agent.execute, normally
 under sandbox-exec with no network and no file writes, so everything leaves through one pipe:
 
-    child -> parent   {"op": "render" | "plugin_parameters", ...}     engine requests
+    child -> parent   {"op": <one of agent.HOST_OPS>, "args": [...]}   engine requests
                       {"op": "done", "ok", "result", "stdout", "document", "steps", "blobs", "error"}
                       (steps: the undo/redo calls the script made, for the parent to replay)
     parent -> child   first line {"code": ...}, then per engine request {"value": ...} or
@@ -48,11 +48,9 @@ def main() -> int:
         return reply["value"]
 
     class PipeHost:
-        def render(self, document, stems, seconds):
-            return ask({"op": "render", "document": document, "stems": stems, "seconds": seconds})
-
-        def plugin_parameters(self, plugin):
-            return ask({"op": "plugin_parameters", "plugin": plugin})
+        """The engine operations of agent.LocalHost, each one a request to the parent."""
+        def __getattr__(self, op):
+            return lambda *args: ask({"op": op, "args": list(args)})
 
     code = json.loads(from_parent.readline())["code"]
     project = Project.load(directory)

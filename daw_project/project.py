@@ -13,11 +13,14 @@ Here every entity is one line with a stable ID, so a one-note edit is a one-line
 there is exactly one way to write a project, so load -> save is byte-identical.
 
 Entities (`kind`), each with a unique `id`; times are in beats:
-    project  tempo, time_sig, sample_rate                         (exactly one, id "project")
-    track    name, order, volume_db, pan, mute
-    device   track, order, plugin {format, bundle, class_name}, state "sha256:<hex>"? (its
-             native preset), params {title or "#id": 0..1}? (applied on top of the state)
-    clip     track, start, length, type "midi" | "audio", file?, offset?
+    project  tempo, time_sig, sample_rate, master_volume_db?      (exactly one, id "project")
+    track    name, order, volume_db, pan, mute, solo?, type? "group" | "return" (absent: a
+             normal track), parent? (the group track it sits in)
+    send     track, to (a return track), level_db                 (post-fader)
+    device   track (a track, or "project" for the master chain), order, plugin {format, bundle,
+             class_name}, state "sha256:<hex>"? (its native preset), params {title or "#id":
+             0..1}? (applied on top of the state), enabled?
+    clip     track, start, length, type "midi" | "audio", file?, offset?, gain_db?, mute?
     note     clip, start, length, pitch, velocity
 Unknown fields are kept as they are, so newer files survive older code.
 
@@ -53,7 +56,7 @@ class Kind(NamedTuple):
     rank: int            # file order of the kind
     prefix: str          # of generated ids
     required: dict       # field -> type
-    refs: dict           # reference field -> the kind it points to
+    refs: dict           # reference field -> the kinds it may point to (optional unless required)
     order_by: tuple      # fields that order its lines within the kind
     defaults: dict = {}  # fields a new record gets unless given
 
@@ -61,16 +64,19 @@ class Kind(NamedTuple):
 _NUM = (int, float)
 SCHEMA: Dict[str, Kind] = {
     "project": Kind(0, "", {"format": int, "tempo": _NUM, "time_sig": list}, {}, ()),
-    "track":   Kind(1, "t", {"name": str, "order": _NUM}, {}, ("order",),
+    "track":   Kind(1, "t", {"name": str, "order": _NUM}, {"parent": ("track",)}, ("order",),
                     {"volume_db": 0.0, "pan": 0.0, "mute": False}),
-    "device":  Kind(2, "d", {"track": str, "order": _NUM, "plugin": dict}, {"track": "track"}, ("track", "order")),
-    "clip":    Kind(3, "c", {"track": str, "start": _NUM, "length": _NUM, "type": str}, {"track": "track"},
+    "device":  Kind(2, "d", {"track": str, "order": _NUM, "plugin": dict}, {"track": ("track", "project")},
+                    ("track", "order")),
+    "clip":    Kind(3, "c", {"track": str, "start": _NUM, "length": _NUM, "type": str}, {"track": ("track",)},
                     ("track", "start")),
     "note":    Kind(4, "n", {"clip": str, "start": _NUM, "length": _NUM, "pitch": int, "velocity": int},
-                    {"clip": "clip"}, ("clip", "start", "pitch")),
+                    {"clip": ("clip",)}, ("clip", "start", "pitch")),
+    "send":    Kind(5, "s", {"track": str, "to": str, "level_db": _NUM}, {"track": ("track",), "to": ("track",)},
+                    ("track", "to")),
 }
 # kinds something else can refer to: only removing one of these can orphan other records
-_REFERENCED = {target for kind in SCHEMA.values() for target in kind.refs.values()}
+_REFERENCED = {target for kind in SCHEMA.values() for targets in kind.refs.values() for target in targets}
 
 
 class ProjectError(ValueError):
@@ -99,9 +105,21 @@ def _check(record: dict, records: Dict[str, dict]) -> None:
             raise ProjectError(f"{rid}: field {name!r} missing or not {types}")
         if isinstance(value, float) and not math.isfinite(value):
             raise ProjectError(f"{rid}: field {name!r} is not finite")
-    for name, target in SCHEMA[kind].refs.items():
-        if records.get(record[name], {}).get("kind") != target:
-            raise ProjectError(f"{rid}: {name} {record[name]!r} is not a {target}")
+    for name, targets in SCHEMA[kind].refs.items():
+        if record.get(name) is None and name not in SCHEMA[kind].required:
+            continue
+        if records.get(record[name], {}).get("kind") not in targets:
+            raise ProjectError(f"{rid}: {name} {record[name]!r} is not a {' or '.join(targets)}")
+    # what a reference may point at, beyond its kind
+    if kind == "track" and record.get("parent") is not None:
+        seen, up = {rid}, record["parent"]
+        while up is not None:                              # groups nest, but never in a circle
+            if up in seen or records[up].get("type") != "group":
+                raise ProjectError(f"{rid}: parent {record['parent']!r} is not a group above it")
+            seen.add(up)
+            up = records[up].get("parent")
+    if kind == "send" and (records[record["to"]].get("type") != "return" or record["to"] == record["track"]):
+        raise ProjectError(f"{rid}: a send goes to a return track other than its own")
 
 
 @dataclass
@@ -233,6 +251,11 @@ class Project:
             raise ProjectError("kind and id never change")
         self.records[rid] = {**self.records[rid], **fields}
 
+    def unset(self, rid: str, *names: str) -> None:
+        """Drops optional fields from a record (its line gets shorter; nothing is set to null)."""
+        self._writable()
+        self.records[rid] = {k: v for k, v in self.records[rid].items() if k not in names or k in ("kind", "id")}
+
     def remove(self, rid: str) -> None:
         """Removes a record and everything that refers to it (a track's clips, a clip's notes)."""
         self._writable()
@@ -242,7 +265,7 @@ class Project:
         while grew:
             grew = False
             for r in self.records.values():
-                if r["id"] not in doomed and any(r[f] in doomed for f in SCHEMA[r["kind"]].refs):
+                if r["id"] not in doomed and any(r.get(f) in doomed for f in SCHEMA[r["kind"]].refs):
                     doomed.add(r["id"])
                     grew = True
         for d in doomed:

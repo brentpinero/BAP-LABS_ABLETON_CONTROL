@@ -126,3 +126,79 @@ def test_unknown_parameter_fails_the_render(tmp_path):
     p.save(tmp_path)
     r = rd.render(tmp_path, tmp_path / "x.wav")
     assert not r["ok"] and "No Such Knob" in r["error"]
+
+
+# ---- mixing structure, measured against flat equivalents ---------------------------------
+def tone_clip(p: Project, directory: Path, track: str, hz: int) -> None:
+    """A 2 s decaying tone as an audio clip on `track` (one file per pitch)."""
+    file = directory / f"tone_{hz}.wav"
+    if not file.exists():
+        t = np.arange(48000 * 2) / 48000
+        x = 0.2 * np.sin(2 * np.pi * hz * t) * np.exp(-(t % 0.5) * 8)
+        sf.write(file, np.stack([x, x], axis=1).astype(np.float32), 48000, subtype="FLOAT")
+    p.add("clip", track=track, start=0, length=4, type="audio", file=file.name)
+
+
+def rendered(directory: Path, name: str, build) -> np.ndarray:
+    p = Project.new(tempo=120, sample_rate=48000)
+    with p.transaction("test", name):
+        build(p)
+    r = rd.render_project(p, directory, directory / "out" / f"{name}.wav", seconds=3.0)
+    assert r["ok"] and not r["silent"], (name, r)
+    return sf.read(r["output"], dtype="float64")[0]
+
+
+def null_dbfs(a: np.ndarray, b: np.ndarray) -> float:
+    n = min(len(a), len(b))
+    return float(20 * np.log10(np.max(np.abs(a[:n] - b[:n])) + 1e-30))
+
+
+@needs_engine
+def test_a_group_is_a_submix_and_is_transparent_at_unity(tmp_path):
+    def members(p, **fields):
+        for name, hz, pan in (("a", 110, -0.4), ("b", 330, 0.3)):
+            tone_clip(p, tmp_path, p.add("track", id=name, name=name, pan=pan, **fields), hz)
+        tone_clip(p, tmp_path, p.add("track", id="c", name="c"), 990)
+
+    def grouped(p, **group_fields):
+        p.add("track", id="g", name="G", type="group", order=-1.0, **group_fields)
+        members(p)
+        for name in "ab":
+            p.set(name, parent="g")
+
+    flat = rendered(tmp_path, "flat", members)
+    assert null_dbfs(rendered(tmp_path, "unity", grouped), flat) < -120                # grouping changes nothing
+    down = rendered(tmp_path, "down", lambda p: grouped(p, volume_db=-6.0))
+    flat_down = rendered(tmp_path, "flat_down", lambda p: members(p, volume_db=-6.0) or p.set("c", volume_db=0.0))
+    assert null_dbfs(down, flat_down) < -120 and null_dbfs(down, flat) > -40           # the group fader moves its tracks
+    only_c = rendered(tmp_path, "only_c", lambda p: tone_clip(p, tmp_path, p.add("track", id="c", name="c"), 990))
+    assert null_dbfs(rendered(tmp_path, "muted", lambda p: grouped(p, mute=True)), only_c) < -120
+
+
+@needs_engine
+@pytest.mark.parametrize("level_db", [0.0, -6.0])
+def test_a_send_adds_the_track_to_its_return_at_the_send_level(tmp_path, level_db):
+    def with_send(p):
+        tone_clip(p, tmp_path, p.add("track", id="a", name="a", volume_db=-3.0, pan=0.25), 110)
+        p.add("track", id="r", name="R", type="return")
+        p.add("send", track="a", to="r", level_db=level_db)
+
+    louder = 20 * np.log10(1 + 10 ** (level_db / 20))          # dry plus an empty return = this much more of it
+    reference = rendered(tmp_path, "ref", lambda p: tone_clip(
+        p, tmp_path, p.add("track", id="a", name="a", volume_db=-3.0 + louder, pan=0.25), 110))
+    assert null_dbfs(rendered(tmp_path, "send", with_send), reference) < -120
+
+
+@needs_engine
+def test_master_devices_and_master_volume_apply_to_the_mix(tmp_path):
+    def one_track(p, **fields):
+        tone_clip(p, tmp_path, p.add("track", id="a", name="a", **fields), 110)
+
+    def delay_on(owner):
+        return lambda p: one_track(p) or p.add("device", track=owner, plugin=DELAY, params={"Feedback": 0.3})
+
+    dry, on_master = rendered(tmp_path, "dry", one_track), rendered(tmp_path, "on_master", delay_on("project"))
+    assert null_dbfs(on_master, rendered(tmp_path, "on_track", delay_on("a"))) < -120   # a delay commutes with the fader
+    assert null_dbfs(on_master, dry) > -40
+    master_down = rendered(tmp_path, "master_down", lambda p: one_track(p) or p.set("project", master_volume_db=-6.0))
+    assert null_dbfs(master_down, rendered(tmp_path, "track_down", lambda p: one_track(p, volume_db=-6.0))) < -120

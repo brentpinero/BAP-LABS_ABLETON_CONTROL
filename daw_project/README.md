@@ -40,6 +40,7 @@ result = song.render()["analysis"]["lufs_integrated"]
 |---|---|
 | `project.jsonl` | yes: the song |
 | `blobs/` | yes: plugin presets, named by content hash |
+| `audio/` | yes: audio the project made (frozen tracks, reversed clips), named by content |
 | `history.jsonl` | optional: undo/redo stacks |
 | `renders/` | no: render output and caches |
 

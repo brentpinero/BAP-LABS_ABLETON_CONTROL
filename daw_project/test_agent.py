@@ -65,7 +65,8 @@ def test_migration_list_is_the_old_catalog_exactly():
     names = set(re.findall(r'"([a-z_]+)":\s*"', catalog)) - {"description"}
     assert names == set(migration.MIGRATION) and len(names) == 75
     c = migration.coverage()
-    assert (c["done"], c["by_design"], c["later"]) == (40, 7, 28)
+    assert (c["done"], c["by_design"], c["later"]) == (57, 7, 11)
+    assert sorted(len(tools) for tools in c["missing_features"].values()) == [1, 4, 6]   # windows, warp, realtime
     assert all(migration.MIGRATION[tool][0] == "done" for tool in migration.NEEDS_ENGINE)
 
 
@@ -321,3 +322,145 @@ result = {"before": before, "after": after["analysis"]["lufs_integrated"], "delt
     out = r["result"]
     assert r["ok"] and r["committed"] and 11.5 < out["before"] - out["after"] < 12.5
     assert -12.5 < out["delta"]["tdrums"]["lufs_integrated"] < -11.5 and "mix" in out["delta"]
+
+
+# ---- groups, returns, sends, master --------------------------------------------------------
+def test_group_and_ungroup_nest_tracks_without_renumbering_them(tmp_path):
+    song = song_for(tmp_path)
+    song.add_track("Keys")
+    rhythm = song.group(["Bass", "Drums"], name="Rhythm")
+    change = song._commit()
+    assert [(t["name"], t.get("parent")) for t in song.tracks()] == [("Rhythm", None), ("Bass", rhythm), ("Drums", rhythm), ("Keys", None)]
+    assert sorted(change.after) == sorted([rhythm, "tbass", "tdrums", song.find("Keys")])
+    inner = song.group(["Bass"], name="Low")                       # a group inside the group
+    assert song.get(inner)["parent"] == rhythm and song.get("tbass")["parent"] == inner
+    song.ungroup(inner)
+    assert song.get("tbass")["parent"] == rhythm and inner not in song.project.records
+    song.ungroup("Rhythm")
+    song._commit()
+    assert all("parent" not in t for t in song.tracks()) and len(song.tracks()) == 3
+    assert '"parent"' not in song.project.dumps()                  # no null left behind
+
+
+def test_removing_a_group_or_a_return_takes_what_hangs_off_it(tmp_path):
+    song = song_for(tmp_path)
+    reverb = song.add_track("Reverb", type="return")
+    first = song.send("Bass", reverb, -9.0)
+    assert song.send("Bass", "Reverb", -3.0) == first and song.get(first)["level_db"] == -3.0   # one send per pair
+    group = song.group(["Drums"])
+    song._commit()
+    song.remove(reverb)
+    song.remove(group)                                              # as in Live: a deleted group takes its tracks
+    song._commit()
+    assert song.query("send") == [] and [t["name"] for t in song.tracks()] == ["Bass"]
+    song.send("Bass", song.add_track("Delay", type="return"))
+    assert song.send("Bass", "Delay", None) is None and song.query("send") == []
+
+
+@pytest.mark.parametrize("code", [
+    'song.set("tbass", parent="tdrums")',                                         # not a group
+    'g = song.group(["Bass"])\nsong.set(g, parent=g)',                            # inside itself
+    'song.send("Bass", "Drums")',                                                 # not a return
+    'r = song.add_track("R", type="return")\nsong.send(r, r)',                    # into itself
+    'song.add_device("nowhere", "/Library/Audio/Plug-Ins/VST3/X.vst3")',
+])
+def test_structure_that_cannot_play_is_refused(tmp_path, code):
+    r = agent.execute(fixture_song(tmp_path), code, dry_run=True)
+    assert not r["ok"] and "ProjectError" in r["error"]
+
+
+def test_solo_keeps_the_groups_above_and_the_returns(tmp_path):
+    song = song_for(tmp_path)
+    group = song.group(["Bass"])
+    reverb = song.add_track("Reverb", type="return")
+    song.send("Bass", reverb, -6.0)
+    master = song.add_device("master", DELAY["bundle"])
+    song.set("tbass", solo=True)
+    song._commit()
+    job = rd.compile_job(song.project, tmp_path)
+    by_name = dict(zip(["Group", "Bass", "Drums", "Reverb"], job["project_tracks"]))
+    assert [t["mute"] for t in by_name.values()] == [False, False, True, False]
+    assert (by_name["Group"]["kind"], by_name["Bass"]["parent"], by_name["Reverb"]["kind"]) == ("group", 0, "return")
+    assert by_name["Bass"]["sends"] == [{"to": 3, "level_db": -6.0}] and len(job["master_chain"]) == 1
+    assert song.devices("master")[0]["id"] == master and song.get(master)["track"] == "project"
+    stem = rd.compile_job(song.project, tmp_path, seconds=3.0, solo="tbass", prefader=True)
+    assert stem["master_chain"] == [] and stem["master_volume_db"] == 0.0
+    assert [(t["parent"], t["sends"], t["prefader"], t["mute"]) for t in stem["project_tracks"]] == [(-1, [], True, False)]
+    assert group in song.project.records
+
+
+# ---- clips: join, reverse, presets ---------------------------------------------------------
+def test_join_clips_keeps_every_note_where_it_sounded(tmp_path):
+    song = song_for(tmp_path)
+    late = song.add_midi_clip("Bass", 8, 2, [(48, 0.5, 0.5), (50, 1.5, 0.25, 70)])
+    joined = song.join_clips([late, "cmidi"])
+    song._commit()
+    assert joined == "cmidi" and (song.get(joined)["start"], song.get(joined)["length"]) == (0.0, 10.0)
+    assert [(n["pitch"], n["start"]) for n in song.notes(joined)][-2:] == [(48, 8.5), (50, 9.5)]
+    assert late not in song.project.records and len(song.clips("Bass")) == 1
+    with pytest.raises(ProjectError):
+        song.join_clips(["cmidi", "caudio"])
+
+
+def test_reverse_clip_plays_a_new_backwards_file(tmp_path):
+    import numpy as np
+    import soundfile as sf
+    d = fixture_song(tmp_path)
+    r = agent.execute(d, 'right = song.split_clip("caudio", 1.0)\nsong.reverse_clip(right)\nresult = song.get(right)')
+    assert r["ok"] and r["committed"] and r["result"]["offset"] == 0.0
+    original, sr = sf.read(d / "loop.wav", dtype="float32")
+    backwards, _ = sf.read(d / r["result"]["file"], dtype="float32")
+    assert r["result"]["file"].startswith("audio/loop_reversed_")
+    assert np.array_equal(backwards, original[sr // 2: sr // 2 + int(1.5 * sr)][::-1])    # from 0.5 s, for 3 beats
+
+
+def test_presets_lists_installed_presets_by_plugin_and_name(tmp_path, monkeypatch):
+    import song as song_module
+    library = tmp_path / "Presets"
+    for path in ("Acme/Synth One/Bass/Deep Sub.vstpreset", "Acme/Synth One/Lead.vstpreset", "Other/Verb/Hall.vstpreset"):
+        (library / path).parent.mkdir(parents=True, exist_ok=True)
+        (library / path).write_bytes(b"VST3")
+    monkeypatch.setattr(song_module, "PRESET_DIRS", (str(library),))
+    (tmp_path / "song").mkdir()
+    song = song_for(tmp_path / "song")
+    assert [(p["name"], p["plugin"], p["vendor"]) for p in song.presets("synth")] == [
+        ("Deep Sub", "Synth One", "Acme"), ("Lead", "Synth One", "Acme")]
+    assert [p["name"] for p in song.presets(query="hall")] == ["Hall"] and len(song.presets(limit=2)) == 2
+    assert song.presets("synth", "sub")[0]["file"].endswith("Deep Sub.vstpreset")
+
+
+# ---- freeze and flatten, through the engine ------------------------------------------------
+@needs_engine
+def test_freeze_and_flatten_keep_the_sound_and_unfreeze_restores_the_track(tmp_path):
+    import numpy as np
+    import soundfile as sf
+    d = fixture_song(tmp_path)
+    setup = ('dist = song.add_device("Drums", "kHs Distortion", params={"Drive": 0.8})\n'
+             'song.set(song.find("Drums"), volume_db=-4.0, pan=0.3)\n')
+    assert agent.execute(d, setup, label="drums chain")["committed"]
+    before_text = (d / "project.jsonl").read_text()
+
+    def mix(name):
+        r = rd.render(d, d / "out" / f"{name}.wav", seconds=4.0)
+        assert r["ok"], r
+        return sf.read(r["output"], dtype="float64")[0]
+
+    def null(a, b):
+        return float(20 * np.log10(np.max(np.abs(a - b)) + 1e-30))
+
+    live = mix("live")
+    r = agent.execute(d, 'result = [song.freeze("Drums"), song.get(song.find("Drums"))["frozen"]]', label="freeze")
+    assert r["ok"] and r["result"][1] is True
+    frozen = Project.load(d)
+    assert [c.get("mute", False) for c in frozen.query("clip", track="tdrums")] == [True, False]
+    assert frozen.query("device", track="tdrums")[0]["enabled"] is False
+    assert null(mix("frozen"), live) < -100                               # same mix, fader and pan still live
+    assert not agent.execute(d, 'song.freeze("Drums")')["ok"]             # already frozen
+    assert agent.execute(d, 'song.unfreeze("Drums")', label="unfreeze")["ok"]
+    assert (d / "project.jsonl").read_text() == before_text               # exactly as it was
+    r = agent.execute(d, 'result = song.flatten("Drums")', label="flatten")
+    flat = Project.load(d)
+    assert r["ok"] and [c["id"] for c in flat.query("clip", track="tdrums")] == [r["result"]]
+    assert flat.query("device", track="tdrums") == [] and "frozen" not in flat.get("tdrums")
+    assert null(mix("flat"), live) < -100
+    assert not agent.execute(d, 'song.freeze("Bass")')["ok"]              # MIDI into an effect: silent, nothing to freeze

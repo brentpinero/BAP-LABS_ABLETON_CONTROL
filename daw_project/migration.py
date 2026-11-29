@@ -21,11 +21,7 @@ midi, audio = song.clips(bass)[0]["id"], song.clips(drums)[0]["id"]
 '''
 
 REALTIME = "realtime transport and clip launching (the engine only renders offline so far)"
-RETURNS = "return tracks and sends"
-GROUPS = "group tracks"
-MASTER_DEVICES = "devices on the master"
 WARP = "warp, pitch and loop on audio clips (Phase 3)"
-PRESETS = "a preset library (plugins() lists plugins, not their presets)"
 UI = "there is no UI selection or layout: records are addressed by id"
 
 MIGRATION = {
@@ -42,9 +38,9 @@ MIGRATION = {
     "get_track_info": ("done", 'result = {**song.get(bass), "clips": song.clips(bass), "devices": song.devices(bass)}'),
     "set_track_name": ("done", 'song.set(bass, name="Sub")'),
     "set_track_color": ("done", 'song.set(bass, color="#ff8800")'),
-    "get_track_routing": ("later", "track routing"),
-    "fold_track": ("later", GROUPS),
-    "create_return_track": ("later", RETURNS),
+    "get_track_routing": ("done", 'result = {"output": song.get(bass).get("parent", "master"), "sends": song.query("send", track=bass)}'),
+    "fold_track": ("done", "g = song.group([bass, drums])\nsong.set(g, folded=True)"),
+    "create_return_track": ("done", 'result = song.add_track("Reverb", type="return")'),
     # device
     "get_device_parameters": ("done", "result = song.device_params(dev)"),
     "set_device_parameter": ("done", 'song.set_params(dev, **{"#1": 0.7})'),
@@ -54,8 +50,8 @@ MIGRATION = {
     "load_browser_item": ("done", 'result = song.add_device(bass, "kHs Delay", params={"Feedback": 0.4})'),
     # browser
     "get_browser_tree": ("done", 'result = song.plugins("kHs")'),
-    "get_all_presets": ("later", PRESETS),
-    "search_presets": ("later", PRESETS),
+    "get_all_presets": ("done", "result = song.presets(limit=50)"),
+    "search_presets": ("done", 'result = song.presets(query="bass")'),
     # clip
     "create_clip": ("done", "result = song.add_midi_clip(bass, 8, 4)"),
     "add_notes_to_clip": ("done", "result = song.add_notes(midi, [(48, 0, 0.5), (55, 1, 0.5, 80)])"),
@@ -67,16 +63,16 @@ MIGRATION = {
     # master
     "get_master_track": ("done", 'result = song.get("project")'),
     "set_master_volume": ("done", 'song.set("project", master_volume_db=-3.0)'),
-    "get_master_device_parameters": ("later", MASTER_DEVICES),
-    "set_master_device_parameter": ("later", MASTER_DEVICES),
+    "get_master_device_parameters": ("done", 'd = song.add_device("master", "kHs Delay")\nresult = song.device_params(d)'),
+    "set_master_device_parameter": ("done", 'd = song.add_device("master", "kHs Delay")\nsong.set_params(d, Feedback=0.2)'),
     # mixer
     "set_track_volume": ("done", "song.set(bass, volume_db=-6.0)"),
     "set_track_pan": ("done", "song.set(bass, pan=-0.3)"),
-    "set_send_level": ("later", RETURNS),
+    "set_send_level": ("done", 'rev = song.add_track("Reverb", type="return")\nresult = song.send(bass, rev, -9.0)'),
     "set_track_mute": ("done", "song.set(bass, mute=True)"),
     "set_track_solo": ("done", "song.set(bass, solo=True)"),
-    "get_return_tracks": ("later", RETURNS),
-    "set_return_track_volume": ("later", RETURNS),
+    "get_return_tracks": ("done", 'result = song.query("track", type="return")'),
+    "set_return_track_volume": ("done", 'rev = song.add_track("Reverb", type="return")\nsong.set(rev, volume_db=-3.0)'),
     # audio clip
     "get_audio_clip_properties": ("done", "result = song.get(audio)"),
     "set_clip_gain": ("done", "song.set(audio, gain_db=-4.0)"),
@@ -91,25 +87,25 @@ MIGRATION = {
     "select_track": ("by_design", UI),
     "select_clip": ("by_design", UI),
     "smart_select_tracks": ("by_design", UI),
-    "smart_group_tracks": ("later", GROUPS),
+    "smart_group_tracks": ("done", 'result = song.group(["Bass", "Drums"], name="Rhythm")'),
     "calibrate_layout": ("by_design", UI),
     "get_layout_config": ("by_design", UI),
     # automator (keystrokes and menus in Live)
     "automator_split": ("done", "result = song.split_clip(midi, 2.0)"),
-    "automator_consolidate": ("later", "joining clips"),
+    "automator_consolidate": ("done", "second = song.add_midi_clip(bass, 4, 4, [(40, 0, 1)])\nresult = song.join_clips([midi, second])"),
     "automator_undo": ("done", "result = song.undo()"),
     "automator_redo": ("done", "song.undo()\nresult = song.redo()"),
     "automator_export": ("done", "result = song.render()"),
     "automator_save": ("by_design", "every committed execute saves the project"),
     "automator_duplicate": ("done", "result = song.duplicate(midi, start=16)"),
     "automator_quantize": ("done", "result = song.quantize(midi, grid=0.25)"),
-    "automator_group": ("later", GROUPS),
-    "automator_ungroup": ("later", GROUPS),
+    "automator_group": ("done", "result = song.group([bass, drums])"),
+    "automator_ungroup": ("done", "g = song.group([bass, drums])\nsong.ungroup(g)"),
     "automator_move_track_up": ("done", "song.move_track(drums, 0)"),
     "automator_move_track_down": ("done", "song.move_track(bass, 1)"),
-    "automator_freeze": ("later", "freeze and flatten (render a track in place)"),
-    "automator_flatten": ("later", "freeze and flatten (render a track in place)"),
-    "automator_reverse": ("later", "reversing audio"),
+    "automator_freeze": ("done", "result = song.freeze(drums)"),
+    "automator_flatten": ("done", "result = song.flatten(drums)"),
+    "automator_reverse": ("done", "song.reverse_clip(audio)"),
     "automator_keystroke": ("by_design", "no keystrokes: the API edits the document directly"),
     # vst
     "vst_register": ("done", 'result = song.add_device(drums, "kHs Distortion")'),
@@ -119,7 +115,8 @@ MIGRATION = {
 }
 
 # scripts that need the engine binary or the Kilohearts test plugins installed to run
-NEEDS_ENGINE = {"get_device_parameters", "automator_export", "load_browser_item", "vst_register"}
+NEEDS_ENGINE = {"get_device_parameters", "automator_export", "load_browser_item", "vst_register",
+                "get_master_device_parameters", "set_master_device_parameter", "automator_freeze", "automator_flatten"}
 
 
 def coverage() -> dict:

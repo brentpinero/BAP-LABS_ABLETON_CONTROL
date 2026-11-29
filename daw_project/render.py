@@ -14,6 +14,7 @@ README.md). A device's `state` blob is its native preset (.vstpreset / .aupreset
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import subprocess
@@ -36,11 +37,29 @@ PLUGIN_FIELDS = ("format", "bundle", "class_name", "au")
 TAIL_S = 2.0          # rendered past the last clip, for reverb and delay tails
 
 
+def _chain(devices: list, directory: Path) -> list:
+    """Engine slots for a chain of device records (disabled devices are left out)."""
+    chain = []
+    for device in devices:
+        if not device.get("enabled", True):
+            continue
+        slot = {k: v for k, v in device["plugin"].items() if k in PLUGIN_FIELDS}
+        if device.get("state"):
+            get_blob(directory, device["state"])                            # exists and is intact
+            slot["preset"] = str(blob_path(directory, device["state"]))
+        if device.get("params"):
+            slot["params"] = device["params"]                               # {title or "#id": 0..1}
+        chain.append(slot)
+    return chain
+
+
 def compile_job(project: Project, directory: str | Path, seconds: Optional[float] = None,
-                solo: Optional[str] = None) -> dict:
+                solo: Optional[str] = None, prefader: bool = False) -> dict:
     """The engine job for a project. Times stay in beats; the engine applies the tempo.
-    `solo`: a track id; the job holds that track alone (stem renders; pass `seconds` so every
-    stem is as long as the mix)."""
+    `solo`: a track id; the job holds that track alone, outside its group and without sends or
+    the master chain (stem renders; pass `seconds` so every stem is as long as the mix).
+    `prefader` (with `solo`): the track's own fader, pan and the master volume are left out too,
+    so the audio can be put back on the track as a clip (freeze)."""
     directory = Path(directory)
     head = project.get("project")
     # one pass over the document (already in file order), grouped by what each record belongs to
@@ -48,24 +67,24 @@ def compile_job(project: Project, directory: str | Path, seconds: Optional[float
     for record in project.query():
         owner = record.get("clip") if record["kind"] == "note" else record.get("track")
         children.setdefault((record["kind"], owner), []).append(record)
-    tracks, end_beats = [], 0.0
-    # what plays: the stem's one track, else the soloed tracks if any, else every unmuted track
     all_tracks = children.get(("track", None), [])
-    soloed = {solo} if solo else {t["id"] for t in all_tracks if t.get("solo", False)}
-    for track in all_tracks:
-        if solo and track["id"] != solo:
-            continue                                       # a stem job carries its one track only
-        chain = []
-        for device in children.get(("device", track["id"]), []):
-            if not device.get("enabled", True):
-                continue
-            slot = {k: v for k, v in device["plugin"].items() if k in PLUGIN_FIELDS}
-            if device.get("state"):
-                get_blob(directory, device["state"])                        # exists and is intact
-                slot["preset"] = str(blob_path(directory, device["state"]))
-            if device.get("params"):
-                slot["params"] = device["params"]                           # {title or "#id": 0..1}
-            chain.append(slot)
+    by_id = {t["id"]: t for t in all_tracks}
+
+    def ancestors(track: dict) -> list:
+        up, found = track.get("parent"), []
+        while up in by_id and by_id[up].get("type") == "group" and up not in found:
+            found.append(up)
+            up = by_id[up].get("parent")
+        return found
+
+    # With any track soloed, what still plays: the soloed tracks, the groups they sit in,
+    # everything inside a soloed group, and every return (so soloed tracks keep their sends).
+    soloed = {t["id"] for t in all_tracks if t.get("solo", False)}
+    kept_groups = {g for t in all_tracks if t["id"] in soloed for g in ancestors(t)}
+    emitted = [t for t in all_tracks if solo is None or t["id"] == solo]
+    index = {t["id"]: i for i, t in enumerate(emitted)}
+    tracks, end_beats = [], 0.0
+    for track in emitted:
         clips = []
         for clip in children.get(("clip", track["id"]), []):
             end_beats = max(end_beats, clip["start"] + clip["length"])     # a muted clip still has its place
@@ -83,11 +102,25 @@ def compile_job(project: Project, directory: str | Path, seconds: Optional[float
             else:
                 raise ProjectError(f"{clip['id']}: unknown clip type {clip['type']!r}")
             clips.append(out)
-        muted = track["id"] not in soloed if soloed else track.get("mute", False)
-        tracks.append({"volume_db": track.get("volume_db", 0.0), "pan": track.get("pan", 0.0),
-                       "mute": muted, "chain": chain, "clips": clips})
+        if solo is not None:
+            muted = False
+        elif soloed:
+            muted = not (track["id"] in soloed or track["id"] in kept_groups or track.get("type") == "return"
+                         or soloed.intersection(ancestors(track)))
+        else:
+            muted = track.get("mute", False)
+        parents = ancestors(track)
+        tracks.append({"kind": track.get("type", "audio"), "mute": muted,
+                       "volume_db": 0.0 if prefader else track.get("volume_db", 0.0),
+                       "pan": 0.0 if prefader else track.get("pan", 0.0), "prefader": prefader,
+                       "parent": index[parents[0]] if parents and solo is None else -1,
+                       "sends": [{"to": index[send["to"]], "level_db": send["level_db"]}
+                                 for send in children.get(("send", track["id"]), [])
+                                 if solo is None and by_id[send["to"]].get("type") == "return"],
+                       "chain": _chain(children.get(("device", track["id"]), []), directory), "clips": clips})
     return {"mode": "offline", "plugin": "bridge", "block": 512, "sum_64bit": True,
-            "master_volume_db": head.get("master_volume_db", 0.0),
+            "master_volume_db": 0.0 if prefader else head.get("master_volume_db", 0.0),
+            "master_chain": [] if solo is not None else _chain(children.get(("device", "project"), []), directory),
             "sample_rate": head.get("sample_rate", 48000), "tempo": head["tempo"],
             "seconds": seconds if seconds is not None else end_beats * 60.0 / head["tempo"] + TAIL_S,
             "project_tracks": tracks}
@@ -143,11 +176,53 @@ def render_project(project: Project, directory: str | Path, out_wav: str | Path,
             "sample_rate": sr, "tracks": len(job["project_tracks"]), "analysis": analyze(audio, sr)}
 
 
+def _store_audio(directory: Path, audio, sr: int, stem: str) -> str:
+    """Writes audio into the project's audio/ folder, named by content; returns the path
+    relative to the project (what a clip's `file` holds)."""
+    data = np.ascontiguousarray(audio, dtype=np.float32)
+    name = f"audio/{stem}_{hashlib.sha256(data.tobytes()).hexdigest()[:12]}.wav"
+    (directory / "audio").mkdir(parents=True, exist_ok=True)
+    if not (directory / name).exists():
+        sf.write(directory / name, data, sr, subtype="FLOAT")
+    return name
+
+
+def freeze_audio(project: Project, directory: str | Path, track: str, timeout: float = 600) -> dict:
+    """One track's clips through its devices, before its fader, pan and sends, as a file in the
+    project: {"file" (relative), "seconds"}. Putting that file back on the track as a clip at
+    beat 0 plays the same audio (freeze, flatten)."""
+    directory = Path(directory)
+    seconds = compile_job(project, directory)["seconds"]
+    out = directory / "renders" / f"freeze_{track}.wav"
+    out.parent.mkdir(parents=True, exist_ok=True)
+    out.unlink(missing_ok=True)
+    report = _run_engine({**compile_job(project, directory, seconds, solo=track, prefader=True), "output": str(out)},
+                         out.with_suffix(".job.json"), timeout)
+    if "error" in report or sum(b.get("errors", 0) + b.get("state_errors", 0) for b in report.get("bridged", [])):
+        raise ProjectError(f"could not render track {track}: {report.get('error', 'plugin host errors')}")
+    if not out.exists():
+        raise ProjectError(f"track {track} is silent: nothing to freeze")
+    audio, sr = sf.read(out, dtype="float32", always_2d=True)
+    return {"file": _store_audio(directory, audio, sr, f"freeze_{track}"), "seconds": len(audio) / sr}
+
+
+def reverse_audio(directory: str | Path, file: str, offset_s: float, length_s: float) -> str:
+    """The `length_s` seconds of an audio file from `offset_s`, reversed, as a new file in the
+    project; returns its relative path."""
+    directory = Path(directory)
+    source = Path(file) if Path(file).is_absolute() else directory / file
+    info = sf.info(str(source))
+    audio, sr = sf.read(source, dtype="float32", always_2d=True, start=int(offset_s * info.samplerate),
+                        frames=max(0, int(length_s * info.samplerate)))
+    return _store_audio(directory, audio[::-1], sr, f"{source.stem}_reversed")
+
+
 def render_stems(project: Project, directory: str | Path, out_dir: str | Path, seconds: Optional[float] = None,
                  timeout: float = 600) -> dict:
     """Each unmuted track rendered alone (in parallel): {track id: {"name", "output", "analysis"} or {"error"}}."""
     from concurrent.futures import ThreadPoolExecutor
-    tracks = [t for t in project.query("track") if not t.get("mute", False)]
+    # stems are the tracks that hold clips: not groups, not returns
+    tracks = [t for t in project.query("track") if not t.get("mute", False) and "type" not in t]
     length = seconds if seconds is not None else compile_job(project, directory)["seconds"]   # same length as the mix
     with ThreadPoolExecutor(max_workers=4) as pool:
         runs = list(pool.map(lambda t: render_project(project, directory, Path(out_dir) / f"stem_{t['id']}.wav",

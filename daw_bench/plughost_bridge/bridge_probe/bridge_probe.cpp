@@ -695,23 +695,76 @@ struct BridgeBehaviour : public te::EngineBehaviour
     }
 };
 
+// Adds a chain of plugins as ONE bridged plugin (one helper) at `index` of a plugin list, and
+// applies each slot's "params": {title or "#id": value 0..1} on top of its preset.
+static bool addBridgedChain (te::Edit& edit, te::PluginList& list, const juce::var& slots, int index, const juce::String& where)
+{
+    auto* chain = slots.getArray();
+    if (chain == nullptr || chain->isEmpty())
+        return true;
+    auto plugin = edit.getPluginCache().createNewPlugin (te::ExternalPlugin::xmlTypeName,
+                                                         PlughostFormat::describe (PlughostFormat::chainId (slots, false)));
+    list.insertPlugin (plugin, index, nullptr);
+    auto* ext = dynamic_cast<te::ExternalPlugin*> (plugin.get());
+    auto* inst = ext != nullptr ? dynamic_cast<PlughostInstance*> (ext->getAudioPluginInstance()) : nullptr;
+    if (inst == nullptr)
+        return std::cerr << where << ": devices failed to load: " << (ext ? ext->getLoadError() : juce::String()) << "\n", false;
+
+    for (int slot = 0; slot < chain->size(); ++slot)
+        if (auto* wanted = chain->getReference (slot)["params"].getDynamicObject())
+        {
+            const auto params = inst->parameters (slot);
+            for (auto& w : wanted->getProperties())
+                if (! inst->setParameter (slot, params, w.name.toString(), (double) w.value))
+                    return std::cerr << where << " device " << slot << ": no parameter " << w.name.toString() << "\n", false;
+        }
+    return true;
+}
+
 // Builds the edit's tracks from a compiled native project (daw_project/render.py):
-//   [{"volume_db", "pan", "mute", "chain": [{"bundle", "class_name"?, "preset"?, "params"?}],
+//   [{"kind": "audio" | "group" | "return", "parent": index of its group or -1,
+//     "volume_db", "pan", "mute", "prefader"?, "sends": [{"to": index of a return, "level_db"}],
+//     "chain": [{"bundle", "class_name"?, "preset"?, "params"?}],
 //     "clips": [{"type": "midi", "start", "length", "notes": [[pitch, start, length, velocity]]}
 //               | {"type": "audio", "start", "length", "offset", "file", "gain_db"?}]}]
-// Times are beats; note starts are relative to their clip. A track's whole device chain runs
-// as ONE bridged plugin (one helper). Tracks use the spec's -3 dB constant-power pan law.
-static bool buildProjectTracks (te::Edit& edit, const juce::Array<juce::var>& spec)
+// plus `masterChain`, the devices on the master. Times are beats; note starts are relative to
+// their clip. A whole device chain runs as ONE bridged plugin (one helper).
+//   group    a submix: its tracks sum into it, then its chain, fader and pan apply
+//   return   fed by sends (Tracktion aux busses, numbered by track index), post-fader
+// Tracks use the spec's -3 dB constant-power pan law (groups and returns with make-up, see
+// below); "prefader" tracks play at unity instead.
+static bool buildProjectTracks (te::Edit& edit, const juce::Array<juce::var>& spec, const juce::var& masterChain)
 {
-    auto tracks = te::getAudioTracks (edit);
-    const auto time = [&edit] (double beats) { return edit.tempoSequence.toTime (te::BeatPosition::fromBeats (beats)); };
+    for (auto* t : te::getAudioTracks (edit))
+        edit.deleteTrack (t);                               // the new edit's default track
 
+    // 1. the tracks themselves, in order, each after its previous sibling
+    juce::Array<te::Track*> made;
+    std::map<te::Track*, te::Track*> lastIn;                // parent (nullptr: top level) -> its last track
+    for (auto& t : spec)
+    {
+        const int parentIndex = t.getProperty ("parent", -1);
+        auto* parent = parentIndex >= 0 ? made[parentIndex] : nullptr;
+        auto*& previous = lastIn[parent];
+        const auto at = previous != nullptr || parent != nullptr ? te::TrackInsertPoint (parent, previous)
+                                                                 : te::TrackInsertPoint::getEndOfTracks (edit);
+        te::Track* track = t["kind"].toString() == "group"
+                             ? static_cast<te::Track*> (edit.insertNewFolderTrack (at, nullptr, true).get())
+                             : static_cast<te::Track*> (edit.insertNewAudioTrack (at, nullptr).get());
+        if (track == nullptr)
+            return std::cerr << "could not create track " << made.size() << "\n", false;
+        made.add (previous = track);
+    }
+
+    // 2. what is on them
+    const auto time = [&edit] (double beats) { return edit.tempoSequence.toTime (te::BeatPosition::fromBeats (beats)); };
     for (int i = 0; i < spec.size(); ++i)
     {
-        auto* track = tracks[i];
         const auto& t = spec.getReference (i);
+        auto* audio = dynamic_cast<te::AudioTrack*> (made[i]);
+        auto* folder = dynamic_cast<te::FolderTrack*> (made[i]);
 
-        if (auto* clips = t["clips"].getArray())
+        if (auto* clips = t["clips"].getArray(); clips != nullptr && audio != nullptr)
             for (auto& c : *clips)
             {
                 const double start = c["start"], length = c["length"];
@@ -720,7 +773,7 @@ static bool buildProjectTracks (te::Edit& edit, const juce::Array<juce::var>& sp
                 if (c["type"].toString() == "audio")
                 {
                     const juce::File file (c["file"].toString());
-                    auto clip = track->insertWaveClip (file.getFileNameWithoutExtension(), file,
+                    auto clip = audio->insertWaveClip (file.getFileNameWithoutExtension(), file,
                                                        { range, te::TimeDuration::fromSeconds ((double) c.getProperty ("offset", 0.0)) }, false);
                     if (clip == nullptr)
                         return std::cerr << "could not insert audio clip " << file.getFullPathName() << "\n", false;
@@ -731,7 +784,7 @@ static bool buildProjectTracks (te::Edit& edit, const juce::Array<juce::var>& sp
                     clip->setResamplingQuality (te::ResamplingQuality::sincBest);
                     clip->setGainDB ((float) (double) c.getProperty ("gain_db", 0.0));
                 }
-                else if (auto clip = track->insertMIDIClip (range, nullptr))
+                else if (auto clip = audio->insertMIDIClip (range, nullptr))
                 {
                     if (auto* notes = c["notes"].getArray())
                         for (auto& n : *notes)
@@ -740,34 +793,40 @@ static bool buildProjectTracks (te::Edit& edit, const juce::Array<juce::var>& sp
                 }
             }
 
-        if (auto* chain = t["chain"].getArray(); chain != nullptr && ! chain->isEmpty())
+        // plugin order on a track: [aux return] [device chain] volume+pan, meter [aux sends]
+        auto& plugins = made[i]->pluginList;
+        int first = 0;
+        if (t["kind"].toString() == "return")
         {
-            auto plugin = edit.getPluginCache().createNewPlugin (te::ExternalPlugin::xmlTypeName,
-                                                                 PlughostFormat::describe (PlughostFormat::chainId (t["chain"], false)));
-            track->pluginList.insertPlugin (plugin, 0, nullptr);
-            auto* ext = dynamic_cast<te::ExternalPlugin*> (plugin.get());
-            auto* inst = ext != nullptr ? dynamic_cast<PlughostInstance*> (ext->getAudioPluginInstance()) : nullptr;
-            if (inst == nullptr)
-                return std::cerr << "track " << i << ": devices failed to load: " << (ext ? ext->getLoadError() : juce::String()) << "\n", false;
-
-            // Each slot's "params": {title or "#id": value 0..1}, applied on top of its preset.
-            for (int slot = 0; slot < chain->size(); ++slot)
-                if (auto* wanted = chain->getReference (slot)["params"].getDynamicObject())
-                {
-                    const auto list = inst->parameters (slot);
-                    for (auto& w : wanted->getProperties())
-                        if (! inst->setParameter (slot, list, w.name.toString(), (double) w.value))
-                            return std::cerr << "track " << i << " device " << slot << ": no parameter " << w.name.toString() << "\n", false;
-                }
+            auto in = edit.getPluginCache().createNewPlugin (te::AuxReturnPlugin::xmlTypeName, {});
+            plugins.insertPlugin (in, first++, nullptr);
+            dynamic_cast<te::AuxReturnPlugin&> (*in).busNumber = i;
         }
+        if (! addBridgedChain (edit, plugins, t["chain"], first, "track " + juce::String (i)))
+            return false;
+        if (auto* sends = t["sends"].getArray())
+            for (auto& s : *sends)
+            {
+                auto out = edit.getPluginCache().createNewPlugin (te::AuxSendPlugin::xmlTypeName, {});
+                plugins.insertPlugin (out, -1, nullptr);                 // last: after the fader
+                auto& send = dynamic_cast<te::AuxSendPlugin&> (*out);
+                send.busNumber = (int) s["to"];
+                send.setGainDb ((float) (double) s["level_db"]);
+            }
 
-        auto* volPan = track->getVolumePlugin();
-        volPan->setPanLaw (te::PanLaw3dBCenter);
-        volPan->setVolumeDb ((float) (double) t.getProperty ("volume_db", 0.0));
+        auto* volPan = audio != nullptr ? audio->getVolumePlugin() : folder != nullptr ? folder->getVolumePlugin() : nullptr;
+        if (volPan == nullptr)
+            return std::cerr << "track " << i << " has no fader\n", false;
+        // A bus (group or return) carries signal that is already panned, so it must be
+        // transparent at centre: the same -3 dB law with 3.01 dB of make-up (0 dB centre, +3 dB
+        // hard-panned). Without it, grouping tracks would drop them 3 dB.
+        const double busMakeupDb = audio != nullptr && t["kind"].toString() != "return" ? 0.0 : 20.0 * std::log10 (std::sqrt (2.0));
+        volPan->setPanLaw ((bool) t.getProperty ("prefader", false) ? te::PanLawLinear : te::PanLaw3dBCenter);
+        volPan->setVolumeDb ((float) ((double) t.getProperty ("volume_db", 0.0) + busMakeupDb));
         volPan->setPan ((float) (double) t.getProperty ("pan", 0.0));
-        track->setMute ((bool) t.getProperty ("mute", false));
+        made[i]->setMute ((bool) t.getProperty ("mute", false));
     }
-    return true;
+    return addBridgedChain (edit, edit.getMasterPluginList(), masterChain, 0, "master");
 }
 
 static void printJson (const juce::var& v) { std::cout << juce::JSON::toString (v, true) << std::endl; }
@@ -922,11 +981,12 @@ int run (const juce::var& job)
         return std::cerr << "could not create or load the edit\n", 1;
     if (! loading)
     {
-        edit->ensureNumberOfAudioTracks (projectTracks != nullptr ? projectTracks->size() : numTracks);
+        if (benchEdit)
+            edit->ensureNumberOfAudioTracks (numTracks);
         edit->tempoSequence.getTempo (0)->setBpm (tempo);
         edit->getMasterVolumePlugin()->setVolumeDb ((float) (double) job.getProperty ("master_volume_db", 0.0));
     }
-    if (projectTracks != nullptr && ! buildProjectTracks (*edit, *projectTracks))
+    if (projectTracks != nullptr && ! buildProjectTracks (*edit, *projectTracks, job["master_chain"]))
         return 1;
 
     juce::MemoryBlock comp;
@@ -1011,6 +1071,7 @@ int run (const juce::var& job)
         params.blockSizeForAudio = block;
         params.time = te::TimeRange (te::TimePosition(), te::TimeDuration::fromSeconds (seconds));
         params.tracksToDo = te::toBitSet (te::getAllTracks (*edit));
+        params.useMasterPlugins = true;                    // off by default: the master chain would be skipped
         const auto t0 = Clock::now();
         const auto rendered = te::Renderer::renderToFile ("bridge", params);
         report->setProperty ("render_s", std::chrono::duration<double> (Clock::now() - t0).count());

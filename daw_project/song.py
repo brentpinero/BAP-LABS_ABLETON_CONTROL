@@ -22,6 +22,7 @@ from typing import Any, Iterable, List, Optional
 from project import Change, Project, ProjectError
 
 PLUGIN_DIRS = ("/Library/Audio/Plug-Ins/VST3", "~/Library/Audio/Plug-Ins/VST3")
+PRESET_DIRS = ("/Library/Audio/Presets", "~/Library/Audio/Presets")       # <vendor>/<plugin>/**/*.vstpreset
 
 
 def _fields(record: dict, *drop: str) -> dict:
@@ -81,9 +82,11 @@ class Song:
                 for t in self.project.query("track")]
 
     def find(self, track: str) -> str:
-        """Track id for a track id or name (case-insensitive); raises if missing or ambiguous."""
-        if self.project.records.get(track, {}).get("kind") == "track":
+        """Track id for a track id or name (case-insensitive); raises if missing or ambiguous. "master" gives the master chain's owner (for devices on the master)."""
+        if self.project.records.get(track, {}).get("kind") == "track" or track == "project":
             return track
+        if str(track).lower() == "master":
+            return "project"
         hits = [t["id"] for t in self.project.query("track") if t["name"].lower() == str(track).lower()]
         if len(hits) != 1:
             raise ProjectError(f"{len(hits)} tracks named {track!r}; have {[t['name'] for t in self.project.query('track')]}")
@@ -123,8 +126,40 @@ class Song:
         self._edit().remove(id)
 
     def add_track(self, name: str, index: Optional[int] = None, **fields: Any) -> str:
-        """Add a track (audio and MIDI clips both fit) at `index` (default last); returns its id."""
+        """Add a track (audio and MIDI clips both fit) at `index` (default last); returns its id. type="return" makes a return track, type="group" a group, parent=<group id> puts it in a group."""
         return self._edit().add("track", name=name, **self._order_at("track", index), **fields)
+
+    def group(self, tracks: Iterable[str], name: str = "Group") -> str:
+        """Put tracks in a new group track (a submix with its own fader, pan and devices), placed where the first one is; returns the group's id."""
+        ids = [self.find(t) for t in tracks]
+        order = [t["id"] for t in self.project.query("track")]
+        project = self._edit()
+        group = project.add("track", name=name, type="group", **self._order_at("track", min(order.index(i) for i in ids)),
+                            **{k: v for k, v in project.get(ids[0]).items() if k == "parent"})
+        for tid in ids:
+            project.set(tid, parent=group)
+        return group
+
+    def ungroup(self, group: str) -> None:
+        """Dissolve a group: its tracks move up to where the group was and the group track (with its devices) is removed."""
+        gid, project = self.find(group), self._edit()
+        outer = project.get(gid).get("parent")
+        for track in project.query("track", parent=gid):
+            project.set(track["id"], parent=outer) if outer else project.unset(track["id"], "parent")
+        project.remove(gid)
+
+    def send(self, track: str, to: str, level_db: Optional[float] = 0.0) -> Optional[str]:
+        """Set how much of a track (post-fader) goes to a return track, in dB; level_db=None removes the send. Returns the send's id."""
+        source, target, project = self.find(track), self.find(to), self._edit()
+        existing = project.query("send", track=source, to=target)
+        if level_db is None:
+            for send in existing:
+                project.remove(send["id"])
+            return None
+        if existing:
+            project.set(existing[0]["id"], level_db=float(level_db))
+            return existing[0]["id"]
+        return project.add("send", track=source, to=target, level_db=float(level_db))
 
     def move_track(self, track: str, index: int) -> None:
         """Move a track to position `index` (0 = first)."""
@@ -188,6 +223,71 @@ class Song:
                 project.set(note["id"], length=cut - note["start"])
         return right
 
+    def join_clips(self, clips: Iterable[str]) -> str:
+        """Merge MIDI clips on one track into the earliest of them (it grows to cover all, notes keep their song positions); returns its id. For audio, use flatten()."""
+        parts = sorted((self.project.get(c) for c in clips), key=lambda c: c["start"])
+        if len({c["track"] for c in parts}) != 1 or any(c["type"] != "midi" for c in parts):
+            raise ProjectError("join_clips needs MIDI clips on one track")
+        project, first = self._edit(), parts[0]
+        for part in parts[1:]:
+            for note in project.query("note", clip=part["id"]):
+                project.set(note["id"], clip=first["id"], start=note["start"] + part["start"] - first["start"])
+            project.remove(part["id"])
+        project.set(first["id"], length=max(c["start"] + c["length"] for c in parts) - first["start"])
+        return first["id"]
+
+    def reverse_clip(self, clip: str) -> None:
+        """Reverse an audio clip: the part of the file it plays is written backwards to a new file in the project, and the clip plays that."""
+        record = self.project.get(clip)
+        if record["type"] != "audio":
+            raise ProjectError("reverse_clip needs an audio clip")
+        seconds = record["length"] * 60.0 / self.project.get("project")["tempo"]
+        file = self.host.reverse_audio(record["file"], record.get("offset", 0.0), seconds)
+        self._edit().set(clip, file=file, offset=0.0)
+
+    def freeze(self, track: str) -> str:
+        """Render a track's clips through its devices to one audio clip on that track; the originals stay, muted and switched off, for unfreeze(). The fader, pan and sends keep working. Returns the frozen clip's id."""
+        tid = self.find(track)
+        if self.project.get(tid).get("frozen"):
+            raise ProjectError(f"track {tid} is already frozen")
+        audio = self.host.freeze_audio(self.project.dumps(), tid)
+        project = self._edit()
+        # switch off what was playing, marked so unfreeze puts back exactly these, exactly as they were
+        for kind, field, off in (("clip", "mute", True), ("device", "enabled", False)):
+            for record in project.query(kind, track=tid):
+                if record.get(field, not off) != off:
+                    was = {"frozen_was": record[field]} if field in record else {}
+                    project.set(record["id"], **{field: off}, frozen_by=tid, **was)
+        project.set(tid, frozen=True)
+        beats = audio["seconds"] * project.get("project")["tempo"] / 60.0
+        return project.add("clip", track=tid, start=0.0, length=beats, type="audio", file=audio["file"], frozen=True)
+
+    def unfreeze(self, track: str) -> None:
+        """Undo freeze(): remove the frozen clip and bring the original clips and devices back."""
+        tid, project = self.find(track), self._edit()
+        for clip in project.query("clip", track=tid, frozen=True):
+            project.remove(clip["id"])
+        for record in project.query(frozen_by=tid):
+            field = "mute" if record["kind"] == "clip" else "enabled"
+            if "frozen_was" in record:
+                project.set(record["id"], **{field: record["frozen_was"]})
+            else:
+                project.unset(record["id"], field)
+            project.unset(record["id"], "frozen_by", "frozen_was")
+        project.unset(tid, "frozen")
+
+    def flatten(self, track: str) -> str:
+        """Replace a track's clips and devices with the one audio clip they render to (freezes first if needed); returns that clip's id."""
+        tid = self.find(track)
+        frozen = self.project.query("clip", track=tid, frozen=True)
+        clip = frozen[0]["id"] if frozen else self.freeze(tid)
+        project = self._edit()
+        for record in project.query(frozen_by=tid):
+            project.remove(record["id"])
+        project.unset(clip, "frozen")
+        project.unset(tid, "frozen")
+        return clip
+
     def duplicate(self, id: str, **changes: Any) -> str:
         """Copy a clip (with its notes) or a track (with devices, clips, notes), applying `changes` to the copy (e.g. start=16); returns the new id."""
         project, source = self._edit(), self.project.get(id)
@@ -215,6 +315,19 @@ class Song:
                 if query.lower() in bundle.stem.lower():
                     found.setdefault(bundle.stem, {"name": bundle.stem, "bundle": str(bundle)})
         return list(found.values())
+
+    def presets(self, plugin: str = "", query: str = "", limit: int = 200) -> List[dict]:
+        """Installed VST3 presets, filtered by plugin name and preset name: [{name, plugin, vendor, file}]; pass `file` to add_device(preset_file=...)."""
+        found = []
+        for root in PRESET_DIRS:
+            base = Path(root).expanduser()
+            for file in sorted(base.rglob("*.vstpreset")):
+                vendor, owner = (*file.relative_to(base).parts[:2], "", "")[:2]
+                if plugin.lower() in owner.lower() and query.lower() in file.stem.lower():
+                    found.append({"name": file.stem, "plugin": owner, "vendor": vendor, "file": str(file)})
+                    if len(found) >= limit:
+                        return found
+        return found
 
     def add_device(self, track: str, plugin: str, params: Optional[dict] = None, preset_file: Optional[str] = None,
                    index: Optional[int] = None) -> str:

@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 import os
 import subprocess
 import sys
@@ -34,6 +35,7 @@ from project import Project, ProjectError, blob_path, get_blob  # noqa: E402
 ENGINE = ROOT / "build/bridge_probe/bridge_probe_artefacts/Release/bridge_probe"
 HELPER = Path(os.environ.get("PLUGHOST_HELPER") or ROOT / "build/host_rs/PlughostHelper.app/Contents/MacOS/plughost-helper")
 PLUGIN_FIELDS = ("format", "bundle", "class_name", "au")
+BUS_MAKEUP_DB = 20.0 * math.log10(math.sqrt(2.0))      # undoes the -3 dB pan law at centre
 TAIL_S = 2.0          # rendered past the last clip, for reverb and delay tails
 
 
@@ -51,6 +53,17 @@ def _chain(devices: list, directory: Path) -> list:
             slot["params"] = device["params"]                               # {title or "#id": 0..1}
         chain.append(slot)
     return chain
+
+
+def mix_seconds(project: Project) -> float:
+    """How long a render of the whole song is: to the end of the last clip (muted or not), plus the tail."""
+    end_beats = max((c["start"] + c["length"] for c in project.query("clip")), default=0.0)
+    return end_beats * 60.0 / project.get("project")["tempo"] + TAIL_S
+
+
+def _plugin_failures(report: dict) -> int:
+    """Errors the plugin host helpers reported: a helper that fails mid-render plays silence, it does not exit."""
+    return sum(b.get("errors", 0) + b.get("state_errors", 0) for b in report.get("bridged", []))
 
 
 def compile_job(project: Project, directory: str | Path, seconds: Optional[float] = None,
@@ -78,16 +91,35 @@ def compile_job(project: Project, directory: str | Path, seconds: Optional[float
         return found
 
     # With any track soloed, what still plays: the soloed tracks, the groups they sit in,
-    # everything inside a soloed group, and every return (so soloed tracks keep their sends).
+    # everything inside a soloed group, and the returns (so soloed tracks keep their sends).
+    # A muted return stays muted either way.
     soloed = {t["id"] for t in all_tracks if t.get("solo", False)}
     kept_groups = {g for t in all_tracks if t["id"] in soloed for g in ancestors(t)}
-    emitted = [t for t in all_tracks if solo is None or t["id"] == solo]
+
+    def muted(track: dict) -> bool:
+        if solo is not None:
+            return False
+        if not soloed or track.get("type") == "return":
+            return track.get("mute", False)
+        return not (track["id"] in soloed or track["id"] in kept_groups or soloed.intersection(ancestors(track)))
+
+    # The engine builds tracks in this order and needs every group before the tracks inside it,
+    # wherever `order` put them.
+    inside: dict = {}
+    for track in all_tracks:
+        inside.setdefault(next(iter(ancestors(track)), None), []).append(track)
+
+    def group_first(parent=None):
+        for track in inside.get(parent, []):
+            yield track
+            yield from group_first(track["id"])
+
+    emitted = [t for t in group_first() if solo is None or t["id"] == solo]
     index = {t["id"]: i for i, t in enumerate(emitted)}
-    tracks, end_beats = [], 0.0
+    tracks = []
     for track in emitted:
         clips = []
         for clip in children.get(("clip", track["id"]), []):
-            end_beats = max(end_beats, clip["start"] + clip["length"])     # a muted clip still has its place
             if clip.get("mute", False):
                 continue
             out = {"type": clip["type"], "start": clip["start"], "length": clip["length"]}
@@ -102,15 +134,11 @@ def compile_job(project: Project, directory: str | Path, seconds: Optional[float
             else:
                 raise ProjectError(f"{clip['id']}: unknown clip type {clip['type']!r}")
             clips.append(out)
-        if solo is not None:
-            muted = False
-        elif soloed:
-            muted = not (track["id"] in soloed or track["id"] in kept_groups or track.get("type") == "return"
-                         or soloed.intersection(ancestors(track)))
-        else:
-            muted = track.get("mute", False)
-        parents = ancestors(track)
-        tracks.append({"kind": track.get("type", "audio"), "mute": muted,
+        parents, kind = ancestors(track), track.get("type", "audio")
+        tracks.append({"kind": kind, "mute": muted(track),
+                       # a bus carries signal that is already panned, so it gets the pan law's
+                       # centre loss back and is transparent at unity
+                       "makeup_db": BUS_MAKEUP_DB if kind != "audio" and not prefader else 0.0,
                        "volume_db": 0.0 if prefader else track.get("volume_db", 0.0),
                        "pan": 0.0 if prefader else track.get("pan", 0.0), "prefader": prefader,
                        "parent": index[parents[0]] if parents and solo is None else -1,
@@ -122,7 +150,7 @@ def compile_job(project: Project, directory: str | Path, seconds: Optional[float
             "master_volume_db": 0.0 if prefader else head.get("master_volume_db", 0.0),
             "master_chain": [] if solo is not None else _chain(children.get(("device", "project"), []), directory),
             "sample_rate": head.get("sample_rate", 48000), "tempo": head["tempo"],
-            "seconds": seconds if seconds is not None else end_beats * 60.0 / head["tempo"] + TAIL_S,
+            "seconds": seconds if seconds is not None else mix_seconds(project),
             "project_tracks": tracks}
 
 
@@ -162,10 +190,8 @@ def render_project(project: Project, directory: str | Path, out_wav: str | Path,
     report = _run_engine(job, out_wav.with_suffix(".job.json"), timeout)
     if "error" in report:
         return {"ok": False, "error": report["error"]}
-    # the engine's own report: a helper that failed mid-render plays silence, it does not exit
-    failed = sum(b.get("errors", 0) + b.get("state_errors", 0) for b in report.get("bridged", []))
-    if failed:
-        return {"ok": False, "error": f"{failed} plugin host errors during the render"}
+    if _plugin_failures(report):
+        return {"ok": False, "error": f"{_plugin_failures(report)} plugin host errors during the render"}
     if out_wav.exists():
         audio, sr = sf.read(out_wav, dtype="float64", always_2d=True)
     else:
@@ -192,13 +218,16 @@ def freeze_audio(project: Project, directory: str | Path, track: str, timeout: f
     project: {"file" (relative), "seconds"}. Putting that file back on the track as a clip at
     beat 0 plays the same audio (freeze, flatten)."""
     directory = Path(directory)
-    seconds = compile_job(project, directory)["seconds"]
+    # `track` comes from a script and names a file below: it must be a real track that holds clips
+    record = project.records.get(track, {})
+    if record.get("kind") != "track" or record.get("type", "audio") != "audio":
+        raise ProjectError(f"{track!r} is not a track with clips of its own")
     out = directory / "renders" / f"freeze_{track}.wav"
     out.parent.mkdir(parents=True, exist_ok=True)
     out.unlink(missing_ok=True)
-    report = _run_engine({**compile_job(project, directory, seconds, solo=track, prefader=True), "output": str(out)},
-                         out.with_suffix(".job.json"), timeout)
-    if "error" in report or sum(b.get("errors", 0) + b.get("state_errors", 0) for b in report.get("bridged", [])):
+    job = compile_job(project, directory, mix_seconds(project), solo=track, prefader=True)
+    report = _run_engine({**job, "output": str(out)}, out.with_suffix(".job.json"), timeout)
+    if "error" in report or _plugin_failures(report):
         raise ProjectError(f"could not render track {track}: {report.get('error', 'plugin host errors')}")
     if not out.exists():
         raise ProjectError(f"track {track} is silent: nothing to freeze")
@@ -210,8 +239,13 @@ def reverse_audio(directory: str | Path, file: str, offset_s: float, length_s: f
     """The `length_s` seconds of an audio file from `offset_s`, reversed, as a new file in the
     project; returns its relative path."""
     directory = Path(directory)
+    if not (math.isfinite(offset_s) and math.isfinite(length_s) and offset_s >= 0 and 0 < length_s < 24 * 3600):
+        raise ProjectError(f"cannot reverse {length_s} s from {offset_s} s")
     source = Path(file) if Path(file).is_absolute() else directory / file
-    info = sf.info(str(source))
+    try:
+        info = sf.info(str(source))
+    except RuntimeError as e:                              # libsndfile: missing, unreadable, not audio
+        raise ProjectError(f"cannot read audio file {file!r}: {e}") from None
     audio, sr = sf.read(source, dtype="float32", always_2d=True, start=int(offset_s * info.samplerate),
                         frames=max(0, int(length_s * info.samplerate)))
     return _store_audio(directory, audio[::-1], sr, f"{source.stem}_reversed")
@@ -219,11 +253,13 @@ def reverse_audio(directory: str | Path, file: str, offset_s: float, length_s: f
 
 def render_stems(project: Project, directory: str | Path, out_dir: str | Path, seconds: Optional[float] = None,
                  timeout: float = 600) -> dict:
-    """Each unmuted track rendered alone (in parallel): {track id: {"name", "output", "analysis"} or {"error"}}."""
+    """Each unmuted track that holds clips, rendered alone (in parallel): {track id: {"name",
+    "output", "analysis"} or {"error"}}. A stem is the track through its own devices and fader
+    only: no group processing, sends or master chain, so stems need not sum to the mix."""
     from concurrent.futures import ThreadPoolExecutor
     # stems are the tracks that hold clips: not groups, not returns
-    tracks = [t for t in project.query("track") if not t.get("mute", False) and "type" not in t]
-    length = seconds if seconds is not None else compile_job(project, directory)["seconds"]   # same length as the mix
+    tracks = [t for t in project.query("track") if not t.get("mute", False) and t.get("type", "audio") == "audio"]
+    length = seconds if seconds is not None else mix_seconds(project)                        # same length as the mix
     with ThreadPoolExecutor(max_workers=4) as pool:
         runs = list(pool.map(lambda t: render_project(project, directory, Path(out_dir) / f"stem_{t['id']}.wav",
                                                       length, timeout, solo=t["id"]), tracks))

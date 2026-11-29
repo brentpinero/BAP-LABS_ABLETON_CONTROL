@@ -22,6 +22,7 @@ from typing import Any, Iterable, List, Optional
 from project import Change, Project, ProjectError
 
 PLUGIN_DIRS = ("/Library/Audio/Plug-Ins/VST3", "~/Library/Audio/Plug-Ins/VST3")
+_FROZEN_OFF = {"clip": ("mute", True), "device": ("enabled", False)}       # how freeze() switches a record off
 PRESET_DIRS = ("/Library/Audio/Presets", "~/Library/Audio/Presets")       # <vendor>/<plugin>/**/*.vstpreset
 
 
@@ -122,7 +123,7 @@ class Song:
         self._edit().set(id, **fields)
 
     def remove(self, id: str) -> None:
-        """Delete a record and what belongs to it (a track's devices and clips, a clip's notes)."""
+        """Delete a record and what belongs to it (a track's devices, clips and sends; a clip's notes; a group's tracks, so use ungroup() to keep them)."""
         self._edit().remove(id)
 
     def add_track(self, name: str, index: Optional[int] = None, **fields: Any) -> str:
@@ -145,7 +146,10 @@ class Song:
         gid, project = self.find(group), self._edit()
         outer = project.get(gid).get("parent")
         for track in project.query("track", parent=gid):
-            project.set(track["id"], parent=outer) if outer else project.unset(track["id"], "parent")
+            if outer:
+                project.set(track["id"], parent=outer)
+            else:
+                project.unset(track["id"], "parent")
         project.remove(gid)
 
     def send(self, track: str, to: str, level_db: Optional[float] = 0.0) -> Optional[str]:
@@ -253,7 +257,7 @@ class Song:
         audio = self.host.freeze_audio(self.project.dumps(), tid)
         project = self._edit()
         # switch off what was playing, marked so unfreeze puts back exactly these, exactly as they were
-        for kind, field, off in (("clip", "mute", True), ("device", "enabled", False)):
+        for kind, (field, off) in _FROZEN_OFF.items():
             for record in project.query(kind, track=tid):
                 if record.get(field, not off) != off:
                     was = {"frozen_was": record[field]} if field in record else {}
@@ -268,7 +272,7 @@ class Song:
         for clip in project.query("clip", track=tid, frozen=True):
             project.remove(clip["id"])
         for record in project.query(frozen_by=tid):
-            field = "mute" if record["kind"] == "clip" else "enabled"
+            field = _FROZEN_OFF[record["kind"]][0]
             if "frozen_was" in record:
                 project.set(record["id"], **{field: record["frozen_was"]})
             else:
@@ -282,8 +286,9 @@ class Song:
         frozen = self.project.query("clip", track=tid, frozen=True)
         clip = frozen[0]["id"] if frozen else self.freeze(tid)
         project = self._edit()
-        for record in project.query(frozen_by=tid):
-            project.remove(record["id"])
+        for record in project.query("clip", track=tid) + project.query("device", track=tid):
+            if record["id"] != clip:                       # everything else on the track, muted originals included
+                project.remove(record["id"])
         project.unset(clip, "frozen")
         project.unset(tid, "frozen")
         return clip
@@ -322,7 +327,7 @@ class Song:
         for root in PRESET_DIRS:
             base = Path(root).expanduser()
             for file in sorted(base.rglob("*.vstpreset")):
-                vendor, owner = (*file.relative_to(base).parts[:2], "", "")[:2]
+                vendor, owner = (file.relative_to(base).parts[:-1] + ("", ""))[:2]
                 if plugin.lower() in owner.lower() and query.lower() in file.stem.lower():
                     found.append({"name": file.stem, "plugin": owner, "vendor": vendor, "file": str(file)})
                     if len(found) >= limit:

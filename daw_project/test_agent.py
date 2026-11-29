@@ -25,6 +25,7 @@ ROOT = Path(__file__).resolve().parent.parent
 
 def fixture_song(directory: Path) -> Path:
     """Bass: a 4-beat MIDI clip (4 notes, one off the grid) through Distortion. Drums: an audio loop."""
+    directory.mkdir(parents=True, exist_ok=True)
     write_loop(directory / "loop.wav")
     p = Project.new(tempo=120)
     with p.transaction("test", "fixture"):
@@ -389,6 +390,51 @@ def test_solo_keeps_the_groups_above_and_the_returns(tmp_path):
     assert group in song.project.records
 
 
+def test_compile_puts_groups_first_and_keeps_a_muted_return_muted(tmp_path):
+    song = song_for(tmp_path)
+    group = song.group(["Drums"], name="Kit")
+    song.move_track("Kit", 5)                                       # now the group comes after its track
+    reverb = song.add_track("Reverb", type="return", mute=True)
+    song.send("Drums", reverb)
+    song.set("tbass", solo=True)
+    song._commit()
+    assert [t["name"] for t in song.tracks()] == ["Bass", "Drums", "Kit", "Reverb"]
+    tracks = rd.compile_job(song.project, tmp_path)["project_tracks"]
+    assert [(t["kind"], t["parent"]) for t in tracks] == [("audio", -1), ("group", -1), ("audio", 1), ("return", -1)]
+    assert tracks[2]["sends"] == [{"to": 3, "level_db": 0.0}]       # indices follow the emitted order
+    assert [t["mute"] for t in tracks] == [False, True, True, True]  # solo does not un-mute a muted return
+    assert [round(t["makeup_db"], 2) for t in tracks] == [0.0, 3.01, 0.0, 3.01] and group in song.project.records
+
+
+def test_engine_requests_from_a_script_are_checked_by_the_parent(tmp_path):
+    d = fixture_song(tmp_path / "song")
+    code = '''
+out = []
+for attempt in (lambda: song.host.freeze_audio(song.project.dumps(), "x/../../../escaped"),
+                lambda: song.host.reverse_audio("loop.wav", float("nan"), 1.0),
+                lambda: song.host.reverse_audio("project.jsonl", 0.0, 1.0),
+                lambda: song.host.delete_everything()):
+    try:
+        attempt()
+        out.append("ALLOWED")
+    except RuntimeError as e:
+        out.append(str(e)[:60])
+result = out
+'''
+    r = agent.execute(d, code, dry_run=True)
+    assert r["ok"] and "ALLOWED" not in r["result"], r
+    assert "not a track" in r["result"][0] and "cannot reverse" in r["result"][1]
+    assert "cannot read audio" in r["result"][2] and "no engine operation" in r["result"][3]
+    assert sorted(p.name for p in tmp_path.iterdir()) == ["song"] and not (d / "renders").exists()
+
+
+def test_unknown_track_types_and_freezing_a_bus_are_refused(tmp_path):
+    d = fixture_song(tmp_path)
+    assert "track type" in agent.execute(d, 'song.add_track("X", type="aux")', dry_run=True)["error"]
+    r = agent.execute(d, 'g = song.group(["Drums"])\nsong.freeze(g)', dry_run=True)
+    assert not r["ok"] and "not a track with clips" in r["error"]
+
+
 # ---- clips: join, reverse, presets ---------------------------------------------------------
 def test_join_clips_keeps_every_note_where_it_sounded(tmp_path):
     song = song_for(tmp_path)
@@ -421,7 +467,6 @@ def test_presets_lists_installed_presets_by_plugin_and_name(tmp_path, monkeypatc
         (library / path).parent.mkdir(parents=True, exist_ok=True)
         (library / path).write_bytes(b"VST3")
     monkeypatch.setattr(song_module, "PRESET_DIRS", (str(library),))
-    (tmp_path / "song").mkdir()
     song = song_for(tmp_path / "song")
     assert [(p["name"], p["plugin"], p["vendor"]) for p in song.presets("synth")] == [
         ("Deep Sub", "Synth One", "Acme"), ("Lead", "Synth One", "Acme")]
@@ -452,7 +497,8 @@ def test_freeze_and_flatten_keep_the_sound_and_unfreeze_restores_the_track(tmp_p
     r = agent.execute(d, 'result = [song.freeze("Drums"), song.get(song.find("Drums"))["frozen"]]', label="freeze")
     assert r["ok"] and r["result"][1] is True
     frozen = Project.load(d)
-    assert [c.get("mute", False) for c in frozen.query("clip", track="tdrums")] == [True, False]
+    # the original is muted and the frozen clip plays (both start at 0, so their file order is by random id)
+    assert {c.get("frozen", False): c.get("mute", False) for c in frozen.query("clip", track="tdrums")} == {False: True, True: False}
     assert frozen.query("device", track="tdrums")[0]["enabled"] is False
     assert null(mix("frozen"), live) < -100                               # same mix, fader and pan still live
     assert not agent.execute(d, 'song.freeze("Drums")')["ok"]             # already frozen

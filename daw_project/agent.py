@@ -217,7 +217,7 @@ def execute(directory: str | Path, code: str, author: str = "agent", label: str 
                 if message["op"] not in HOST_OPS:
                     raise ProjectError(f"no engine operation {message['op']!r}")
                 reply = {"value": getattr(host, message["op"])(*message["args"])}
-            except (ProjectError, OSError, ValueError, KeyError, TypeError) as e:
+            except (ProjectError, OSError, ValueError, KeyError, TypeError, RuntimeError, OverflowError) as e:
                 reply = {"raise": f"{type(e).__name__}: {e}"}        # raised inside the script
             child.stdin.write(json.dumps(reply) + "\n")
             child.stdin.flush()

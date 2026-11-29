@@ -723,7 +723,7 @@ static bool addBridgedChain (te::Edit& edit, te::PluginList& list, const juce::v
 
 // Builds the edit's tracks from a compiled native project (daw_project/render.py):
 //   [{"kind": "audio" | "group" | "return", "parent": index of its group or -1,
-//     "volume_db", "pan", "mute", "prefader"?, "sends": [{"to": index of a return, "level_db"}],
+//     "volume_db", "makeup_db"?, "pan", "mute", "prefader"?, "sends": [{"to": index of a return, "level_db"}],
 //     "chain": [{"bundle", "class_name"?, "preset"?, "params"?}],
 //     "clips": [{"type": "midi", "start", "length", "notes": [[pitch, start, length, velocity]]}
 //               | {"type": "audio", "start", "length", "offset", "file", "gain_db"?}]}]
@@ -731,8 +731,7 @@ static bool addBridgedChain (te::Edit& edit, te::PluginList& list, const juce::v
 // their clip. A whole device chain runs as ONE bridged plugin (one helper).
 //   group    a submix: its tracks sum into it, then its chain, fader and pan apply
 //   return   fed by sends (Tracktion aux busses, numbered by track index), post-fader
-// Tracks use the spec's -3 dB constant-power pan law (groups and returns with make-up, see
-// below); "prefader" tracks play at unity instead.
+// Tracks use the spec's -3 dB constant-power pan law; "prefader" tracks play at unity instead.
 static bool buildProjectTracks (te::Edit& edit, const juce::Array<juce::var>& spec, const juce::var& masterChain)
 {
     for (auto* t : te::getAudioTracks (edit))
@@ -744,6 +743,8 @@ static bool buildProjectTracks (te::Edit& edit, const juce::Array<juce::var>& sp
     for (auto& t : spec)
     {
         const int parentIndex = t.getProperty ("parent", -1);
+        if (parentIndex >= made.size() || (parentIndex >= 0 && dynamic_cast<te::FolderTrack*> (made[parentIndex]) == nullptr))
+            return std::cerr << "track " << made.size() << ": its group must be an earlier group track\n", false;
         auto* parent = parentIndex >= 0 ? made[parentIndex] : nullptr;
         auto*& previous = lastIn[parent];
         const auto at = previous != nullptr || parent != nullptr ? te::TrackInsertPoint (parent, previous)
@@ -817,12 +818,10 @@ static bool buildProjectTracks (te::Edit& edit, const juce::Array<juce::var>& sp
         auto* volPan = audio != nullptr ? audio->getVolumePlugin() : folder != nullptr ? folder->getVolumePlugin() : nullptr;
         if (volPan == nullptr)
             return std::cerr << "track " << i << " has no fader\n", false;
-        // A bus (group or return) carries signal that is already panned, so it must be
-        // transparent at centre: the same -3 dB law with 3.01 dB of make-up (0 dB centre, +3 dB
-        // hard-panned). Without it, grouping tracks would drop them 3 dB.
-        const double busMakeupDb = audio != nullptr && t["kind"].toString() != "return" ? 0.0 : 20.0 * std::log10 (std::sqrt (2.0));
+        // "makeup_db": gain on top of the fader. The job gives a bus (group or return) the
+        // pan law's 3.01 dB back, so it is transparent at centre.
         volPan->setPanLaw ((bool) t.getProperty ("prefader", false) ? te::PanLawLinear : te::PanLaw3dBCenter);
-        volPan->setVolumeDb ((float) ((double) t.getProperty ("volume_db", 0.0) + busMakeupDb));
+        volPan->setVolumeDb ((float) ((double) t.getProperty ("volume_db", 0.0) + (double) t.getProperty ("makeup_db", 0.0)));
         volPan->setPan ((float) (double) t.getProperty ("pan", 0.0));
         made[i]->setMute ((bool) t.getProperty ("mute", false));
     }

@@ -50,6 +50,7 @@ FORMAT = 1
 FILE = "project.jsonl"
 HISTORY = "history.jsonl"       # undo/redo stacks; local working state, safe to delete or gitignore
 HISTORY_LIMIT = 200
+TRACK_TYPES = ("audio", "group", "return")     # "audio" (the default, may be absent) holds clips
 HISTORY_RECORDS = 30_000        # about 5 MB; the file is read on every load, so it stays small
 
 class Kind(NamedTuple):
@@ -110,6 +111,8 @@ def _check(record: dict, records: Dict[str, dict]) -> None:
             continue
         if records.get(record[name], {}).get("kind") not in targets:
             raise ProjectError(f"{rid}: {name} {record[name]!r} is not a {' or '.join(targets)}")
+    if kind == "track" and record.get("type", "audio") not in TRACK_TYPES:
+        raise ProjectError(f"{rid}: track type {record['type']!r} is not one of {TRACK_TYPES}")
     # what a reference may point at, beyond its kind
     if kind == "track" and record.get("parent") is not None:
         seen, up = {rid}, record["parent"]

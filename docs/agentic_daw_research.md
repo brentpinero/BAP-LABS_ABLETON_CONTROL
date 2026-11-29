@@ -578,6 +578,9 @@ What Phase 0 changed in the spec, from measurement rather than assumption: the d
   - **Two tools:** `search_api` and `execute`. What a model is given up front is **about 365 tokens** (1,504 characters; gate ≤ 2,000). `search_api` is generated from the docstrings of the 27 `song` methods.
   - **`execute`** runs the agent's Python in a child process under macOS `sandbox-exec` (no network, no file writes, a time limit). One script is one attributed transaction with dry-run and the changed project lines in the reply. Undo history is saved in the project, so undo works across calls.
   - **The engine stays outside the sandbox:** the script asks the trusted parent to render over a pipe, so one script can edit, render the uncommitted edit, and read LUFS, true peak, spectrum, per-track stems, and the delta from the previous render.
+  - **What the parent trusts from a script is one thing: the new document,** and only once it loads and every preset reference resolves to a stored blob. The parent derives the undo history itself (it replays the script's undo/redo steps and records whatever else differs), and it only lets the engine load plugins from the system plugin folders.
+  - **Cost at song scale (42,771 records, 4.3 MB):** a call takes 0.75–1 s (process start plus loading the song); quantizing all 420 clips in one script takes 6 s. The history file is capped at about 5 MB.
+  - **Gotcha:** Tracktion writes no file when a render is completely silent; `render.py` reports that as a successful silent render (`silent: true`), which matters for stems of tracks with no sound.
   - **Migration list (`migration.py`), the gate's "77 behaviours":** the catalog has 75 distinct tools. **40 are reproduced** (each is a script the tests run through `execute`), **7 are obsolete by design** (UI selection, layout, save, raw keystrokes), and **28 wait on features**:
 
     | Missing feature | Old tools blocked |

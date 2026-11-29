@@ -47,6 +47,7 @@ FORMAT = 1
 FILE = "project.jsonl"
 HISTORY = "history.jsonl"       # undo/redo stacks; local working state, safe to delete or gitignore
 HISTORY_LIMIT = 200
+HISTORY_RECORDS = 30_000        # about 5 MB; the file is read on every load, so it stays small
 
 class Kind(NamedTuple):
     rank: int            # file order of the kind
@@ -171,10 +172,17 @@ class Project:
         return path
 
     def dumps_history(self) -> str:
-        """The undo and redo stacks, one change per line (the newest HISTORY_LIMIT undos)."""
+        """The undo and redo stacks, one change per line. Only the newest undos are kept: at most
+        HISTORY_LIMIT changes and about HISTORY_RECORDS touched records (the newest always stays)."""
+        kept, records = [], 0
+        for change in reversed(self.undo_stack[-HISTORY_LIMIT:]):
+            records += len(change.before)
+            if kept and records > HISTORY_RECORDS:
+                break
+            kept.append(change)
         lines = [json.dumps({"stack": stack, "author": c.author, "label": c.label, "before": c.before, "after": c.after},
                             ensure_ascii=False, separators=(",", ":"))
-                 for stack, changes in (("undo", self.undo_stack[-HISTORY_LIMIT:]), ("redo", self.redo_stack))
+                 for stack, changes in (("undo", reversed(kept)), ("redo", self.redo_stack))
                  for c in changes]
         return "".join(line + "\n" for line in lines)
 
@@ -293,20 +301,34 @@ class Project:
             else:
                 self.records[rid] = record
 
-    def undo(self) -> Optional[Change]:
-        if not self.undo_stack:
+    def _step(self, source: List[Change], target: List[Change], side: str) -> Optional[Change]:
+        if self._open is not None:
+            raise ProjectError("undo and redo cannot run inside an open transaction")
+        if not source:
             return None
-        change = self.undo_stack.pop()
-        self._apply(change.before)
-        self.redo_stack.append(change)
+        change = source.pop()
+        self._apply(getattr(change, side))
+        target.append(change)
         return change
 
+    def undo(self) -> Optional[Change]:
+        return self._step(self.undo_stack, self.redo_stack, "before")
+
     def redo(self) -> Optional[Change]:
-        if not self.redo_stack:
-            return None
-        change = self.redo_stack.pop()
-        self._apply(change.after)
-        self.undo_stack.append(change)
+        return self._step(self.redo_stack, self.undo_stack, "after")
+
+    def adopt(self, other: "Project", author: str, label: str = "") -> Change:
+        """Takes `other`'s records as one change on this project's history. For a document that
+        was edited elsewhere (a sandboxed script): whatever differs is recorded, however it was made."""
+        change = Change(author, label)
+        for rid in self.records.keys() | other.records.keys():
+            old, new = self.records.get(rid), other.records.get(rid)
+            if old != new:
+                change.before[rid], change.after[rid] = old, new
+        if change.before:
+            self.records = dict(other.records)
+            self.undo_stack.append(change)
+            self.redo_stack.clear()
         return change
 
 

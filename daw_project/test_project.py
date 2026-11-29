@@ -145,6 +145,38 @@ def test_undo_and_redo_share_one_attributed_stack():
     assert p.redo() is None                              # new work drops the redo branch
 
 
+def test_history_survives_save_and_load_and_stays_bounded(tmp_path, monkeypatch):
+    p = song(1, 4)
+    with p.transaction("human", "rename"):
+        p.set("t0", name="Lead")
+    p.undo()
+    p.save(tmp_path)
+    again = Project.load(tmp_path)
+    assert [c.label for c in again.undo_stack] == ["build"] and [c.label for c in again.redo_stack] == ["rename"]
+    assert again.redo().author == "human" and again.get("t0")["name"] == "Lead"
+    with pytest.raises(ProjectError):
+        with again.transaction("test"):
+            again.undo()                                 # not inside an open transaction
+    monkeypatch.setattr(pj, "HISTORY_RECORDS", 10)       # "build" touched 7 records, each edit below 1
+    for i in range(6):
+        with again.transaction("test", f"edit {i}"):
+            again.set("t0", pan=(i + 1) / 10)
+    again.save(tmp_path)
+    kept = [c.label for c in Project.load(tmp_path).undo_stack]
+    assert kept == ["rename"] + [f"edit {i}" for i in range(6)]           # the oldest, biggest change was dropped
+
+
+def test_adopt_records_whatever_differs_as_one_change():
+    mine, theirs = song(1, 2), song(1, 2)
+    with theirs.transaction("someone", "ignored label"):
+        theirs.set("t0", name="Edited elsewhere")
+        theirs.remove("n0_000")
+    change = mine.adopt(theirs, "agent:x", "import")
+    assert sorted(change.before) == ["n0_000", "t0"] and mine.dumps() == theirs.dumps()
+    assert mine.undo().label == "import" and mine.get("t0")["name"] == "Track 0" and "n0_000" in mine.records
+    assert mine.adopt(mine, "agent:x").before == {} and len(mine.undo_stack) == 1    # nothing differs, nothing recorded
+
+
 def test_query_filters_and_limits():
     p = song(2, 8)
     assert [t["id"] for t in p.query("track")] == ["t0", "t1"]

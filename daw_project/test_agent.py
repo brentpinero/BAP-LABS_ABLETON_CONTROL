@@ -17,9 +17,8 @@ import migration  # noqa: E402
 import render as rd  # noqa: E402
 from project import Project, ProjectError, get_blob  # noqa: E402
 from song import Song  # noqa: E402
-from test_render import DELAY, DISTORTION, engine_ready, write_loop  # noqa: E402
+from test_render import DELAY, DISTORTION, needs_engine, write_loop  # noqa: E402
 
-needs_engine = pytest.mark.skipif(not engine_ready, reason="engine / plughost helper not built, or Kilohearts plugins missing")
 needs_sandbox = pytest.mark.skipif(not os.path.exists(agent.SANDBOX_EXEC), reason="no sandbox-exec")
 ROOT = Path(__file__).resolve().parent.parent
 
@@ -67,6 +66,7 @@ def test_migration_list_is_the_old_catalog_exactly():
     assert names == set(migration.MIGRATION) and len(names) == 75
     c = migration.coverage()
     assert (c["done"], c["by_design"], c["later"]) == (40, 7, 28)
+    assert all(migration.MIGRATION[tool][0] == "done" for tool in migration.NEEDS_ENGINE)
 
 
 @pytest.mark.parametrize("tool", [t for t, (status, _) in migration.MIGRATION.items()
@@ -183,6 +183,40 @@ def test_scripts_cannot_talk_on_the_protocol_pipe(tmp_path):
     assert r["ok"] and r["result"] == "still here"
 
 
+def test_history_is_derived_by_the_parent_not_taken_from_the_script(tmp_path):
+    d = fixture_song(tmp_path)
+    # the script wipes its own copy of the history and edits a record behind the API's back
+    r = agent.execute(d, 'song.project.undo_stack.clear()\n'
+                         'song.project.records["tbass"] = {**song.project.records["tbass"], "name": "Sneaky"}',
+                      author="agent:x", label="behind the back")
+    assert r["ok"] and r["committed"] and r["changed"] == 2
+    saved = Project.load(d)
+    assert [(c.author, c.label) for c in saved.undo_stack] == [("test", "fixture"), ("agent:x", "behind the back")]
+    assert agent.execute(d, "result = song.undo()")["result"] == "behind the back"
+    assert Project.load(d).get("tbass")["name"] == "Bass"
+
+
+def test_a_document_the_parent_cannot_stand_behind_is_not_saved(tmp_path):
+    d = fixture_song(tmp_path)
+    before = (d / "project.jsonl").read_text()
+    r = agent.execute(d, 'song.set("ddist", state="sha256:" + "0" * 64)')          # a preset nobody stored
+    assert not r["ok"] and "not in blobs/" in r["error"]
+    r = agent.execute(d, 'song.project.records["tbass"] = {"kind": "track", "id": "tbass"}')   # not a valid track
+    assert not r["ok"] and "KeyError" in r["error"]                    # it cannot even be written out
+    r = agent.execute(d, 'song.project.records["tbass"] = {**song.get("tbass"), "name": 7}')   # writes, but is invalid
+    assert not r["ok"] and "invalid project" in r["error"]
+    assert (d / "project.jsonl").read_text() == before
+
+
+def test_the_engine_only_loads_plugins_from_the_plugin_folders(tmp_path):
+    d = fixture_song(tmp_path)
+    (tmp_path / "evil.vst3").mkdir()
+    r = agent.execute(d, f'dev = song.add_device("Drums", {str(tmp_path / "evil.vst3")!r})\n'
+                         'try:\n    song.device_params(dev)\nexcept RuntimeError as e:\n    first = str(e)\n'
+                         'try:\n    song.render()\nexcept RuntimeError as e:\n    result = [first, str(e)]', dry_run=True)
+    assert r["ok"] and all("outside the plugin folders" in message for message in r["result"])
+
+
 def test_preset_file_becomes_a_blob_saved_by_the_parent(tmp_path):
     d = fixture_song(tmp_path)
     (tmp_path / "lead.vstpreset").write_bytes(b"VST3 preset bytes")
@@ -259,7 +293,8 @@ def test_compile_honours_solo_mute_enabled_gain_and_master(tmp_path):
     bass, drums = job["project_tracks"]
     assert (bass["mute"], drums["mute"], bass["chain"]) == (True, False, [])
     assert drums["clips"][0]["gain_db"] == -4.0 and job["master_volume_db"] == -3.0
-    assert [t["mute"] for t in rd.compile_job(song.project, tmp_path, solo="tbass")["project_tracks"]] == [False, True]
+    stem = rd.compile_job(song.project, tmp_path, seconds=6.0, solo="tbass")
+    assert [t["mute"] for t in stem["project_tracks"]] == [False] and stem["seconds"] == 6.0      # that track alone
     song.set("caudio", mute=True)
     assert rd.compile_job(song.project, tmp_path)["project_tracks"][1]["clips"] == []
     assert rd.compile_job(song.project, tmp_path)["seconds"] == 4 * 60 / 120 + rd.TAIL_S
@@ -269,9 +304,14 @@ def test_compile_honours_solo_mute_enabled_gain_and_master(tmp_path):
 @needs_engine
 def test_script_edits_measures_and_gets_stems_and_deltas_in_one_call(tmp_path):
     d = fixture_song(tmp_path)
-    first = agent.execute(d, 'result = song.render(stems=True)', dry_run=True)["result"]
+    first = agent.execute(d, 'result = song.render(stems=True)')["result"]
     assert first["ok"] and set(first["stems"]) == {"tbass", "tdrums"} and first["delta"] == {}
+    baseline = (d / "renders" / "last.json").read_text()
+    preview = agent.execute(d, 'song.set_tempo(90)\nresult = song.render()["delta"]', dry_run=True)
+    assert preview["ok"] and "mix" in preview["result"]
+    assert (d / "renders" / "last.json").read_text() == baseline               # a dry run moves no baseline
     assert first["stems"]["tbass"]["analysis"]["lufs_integrated"] < -60        # MIDI into an effect: silent
+    assert first["stems"]["tbass"]["output"] is None and first["stems"]["tdrums"]["output"].endswith("stem_tdrums.wav")
     r = agent.execute(d, '''
 before = song.render()["analysis"]["lufs_integrated"]
 song.set(song.find("Drums"), volume_db=-12.0)

@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import base64
 import hashlib
+from collections import Counter
 from pathlib import Path
 from typing import Any, Iterable, List, Optional
 
@@ -23,11 +24,17 @@ from project import Change, Project, ProjectError
 PLUGIN_DIRS = ("/Library/Audio/Plug-Ins/VST3", "~/Library/Audio/Plug-Ins/VST3")
 
 
+def _fields(record: dict, *drop: str) -> dict:
+    """A record's fields for making a copy of it: everything but its identity and `drop`."""
+    return {k: v for k, v in record.items() if k not in ("kind", "id", *drop)}
+
+
 class Song:
     def __init__(self, project: Project, directory: str | Path, host, author: str = "agent", label: str = ""):
         self.project, self.directory, self.host = project, Path(directory), host
         self.author, self.label = author, label
         self.new_blobs: dict = {}            # ref -> bytes, for the caller to store
+        self.steps: List[str] = []           # the "undo"/"redo" calls made, for the caller to replay
         self._tx = self._change = None
 
     # ---- transaction plumbing (not part of the API) ---------------------------------------
@@ -45,30 +52,33 @@ class Song:
         tx.__exit__(None, None, None)
         return self._change
 
-    def _order_at(self, kind: str, index: Optional[int], skip: Optional[str] = None, **scope: Any) -> float:
-        """An `order` value that puts a record at position `index` among its peers without
-        touching them (None or past the end: last)."""
-        peers = [r["order"] for r in self.project.query(kind, **scope) if r["id"] != skip]
+    def _order_at(self, kind: str, index: Optional[int], skip: Optional[str] = None, **scope: Any) -> dict:
+        """The `order` field that puts a record at position `index` among its peers without
+        touching them. None: no field, so Project.add puts it last."""
+        if index is None:
+            return {}
+        peers = [r["order"] for r in self.project.query(kind, **scope) if r["id"] != skip]   # query sorts by order
         if not peers:
-            return 0.0
-        if index is None or index >= len(peers):
-            return peers[-1] + 1.0
-        return peers[0] - 1.0 if index <= 0 else (peers[index - 1] + peers[index]) / 2.0
+            return {"order": 0.0}
+        if index >= len(peers):
+            return {"order": peers[-1] + 1.0}
+        return {"order": peers[0] - 1.0 if index <= 0 else (peers[index - 1] + peers[index]) / 2.0}
 
     # ---- read -----------------------------------------------------------------------------
     def info(self) -> dict:
         """Song summary: tempo, time_sig, sample_rate, master_volume_db, length_beats, counts per kind."""
-        head = self.project.get("project")
-        clips = self.project.query("clip")
-        counts = {kind + "s": len(self.project.query(kind)) for kind in ("track", "device", "clip", "note")}
+        head, records = self.project.get("project"), self.project.records.values()
+        counts = Counter(r["kind"] for r in records)
         return {"tempo": head["tempo"], "time_sig": head["time_sig"], "sample_rate": head.get("sample_rate"),
                 "master_volume_db": head.get("master_volume_db", 0.0),
-                "length_beats": max((c["start"] + c["length"] for c in clips), default=0.0), **counts}
+                "length_beats": max((r["start"] + r["length"] for r in records if r["kind"] == "clip"), default=0.0),
+                **{kind + "s": counts[kind] for kind in ("track", "device", "clip", "note")}}
 
     def tracks(self) -> List[dict]:
         """All tracks in order: id, name, volume_db, pan, mute, solo, and clip/device counts."""
-        return [{**t, "solo": t.get("solo", False), "clips": len(self.project.query("clip", track=t["id"])),
-                 "devices": len(self.project.query("device", track=t["id"]))} for t in self.project.query("track")]
+        owned = Counter((r["kind"], r.get("track")) for r in self.project.records.values())
+        return [{**t, "solo": t.get("solo", False), "clips": owned["clip", t["id"]], "devices": owned["device", t["id"]]}
+                for t in self.project.query("track")]
 
     def find(self, track: str) -> str:
         """Track id for a track id or name (case-insensitive); raises if missing or ambiguous."""
@@ -114,12 +124,12 @@ class Song:
 
     def add_track(self, name: str, index: Optional[int] = None, **fields: Any) -> str:
         """Add a track (audio and MIDI clips both fit) at `index` (default last); returns its id."""
-        return self._edit().add("track", name=name, order=self._order_at("track", index), **fields)
+        return self._edit().add("track", name=name, **self._order_at("track", index), **fields)
 
     def move_track(self, track: str, index: int) -> None:
         """Move a track to position `index` (0 = first)."""
         tid = self.find(track)
-        self._edit().set(tid, order=self._order_at("track", index, skip=tid))
+        self._edit().set(tid, **self._order_at("track", int(index), skip=tid))
 
     # ---- edit: clips, notes ---------------------------------------------------------------
     def add_midi_clip(self, track: str, start: float, length: float, notes: Iterable = ()) -> str:
@@ -166,7 +176,7 @@ class Song:
         if not 0 < cut < left["length"]:
             raise ProjectError(f"{at} is not inside clip {clip}")
         project = self._edit()
-        extra = {k: v for k, v in left.items() if k not in ("kind", "id", "start", "length", "offset")}
+        extra = _fields(left, "start", "length", "offset")
         if left["type"] == "audio":
             extra["offset"] = left.get("offset", 0.0) + cut * 60.0 / project.get("project")["tempo"]
         right = project.add("clip", start=float(at), length=left["length"] - cut, **extra)
@@ -181,18 +191,19 @@ class Song:
     def duplicate(self, id: str, **changes: Any) -> str:
         """Copy a clip (with its notes) or a track (with devices, clips, notes), applying `changes` to the copy (e.g. start=16); returns the new id."""
         project, source = self._edit(), self.project.get(id)
-        fields = {k: v for k, v in source.items() if k not in ("kind", "id")}
+        fields = _fields(source)
         if source["kind"] == "track":
-            fields.update(name=source["name"] + " copy",
-                          order=self._order_at("track", [t["id"] for t in project.query("track")].index(id) + 1))
+            after = [t["id"] for t in project.query("track")].index(id) + 1
+            fields.update(name=source["name"] + " copy", **self._order_at("track", after))
         copy = project.add(source["kind"], **{**fields, **changes})
-        for child in self.project.query():
-            owner = {"track": "track", "clip": "clip"}.get(source["kind"])
-            if owner and child.get(owner) == id and child["kind"] in ("device", "clip", "note"):
-                if child["kind"] == "clip":
-                    self.duplicate(child["id"], track=copy)
-                else:
-                    project.add(child["kind"], **{**{k: v for k, v in child.items() if k not in ("kind", "id")}, owner: copy})
+        if source["kind"] == "track":
+            for device in project.query("device", track=id):
+                project.add("device", **{**_fields(device), "track": copy})
+            for clip in project.query("clip", track=id):
+                self.duplicate(clip["id"], track=copy)
+        elif source["kind"] == "clip":
+            for note in project.query("note", clip=id):
+                project.add("note", **{**_fields(note), "clip": copy})
         return copy
 
     # ---- edit: devices --------------------------------------------------------------------
@@ -217,7 +228,7 @@ class Song:
                 raise ProjectError(f"{len(names)} plugins match {plugin!r}: {[p['name'] for p in names][:12]}")
             bundle = (exact or names)[0]["bundle"]
         tid = self.find(track)
-        fields: dict = {"plugin": {"format": "vst3", "bundle": bundle}, "order": self._order_at("device", index, track=tid)}
+        fields: dict = {"plugin": {"format": "vst3", "bundle": bundle}, **self._order_at("device", index, track=tid)}
         if params:
             fields["params"] = dict(params)
         if preset_file:
@@ -250,17 +261,20 @@ class Song:
 
     def undo(self) -> Optional[str]:
         """Undo the latest committed change (not this script's own edits); returns its label."""
-        if self._tx is not None:
-            raise ProjectError("undo() must come before this script's own edits")
-        change = self.project.undo()
-        return change.label if change else None
+        return self._step("undo")
 
     def redo(self) -> Optional[str]:
         """Redo the change last undone; returns its label."""
+        return self._step("redo")
+
+    def _step(self, name: str) -> Optional[str]:
         if self._tx is not None:
-            raise ProjectError("redo() must come before this script's own edits")
-        change = self.project.redo()
-        return change.label if change else None
+            raise ProjectError(f"{name}() must come before this script's own edits")
+        change = getattr(self.project, name)()
+        if change is None:
+            return None
+        self.steps.append(name)
+        return change.label
 
 
 def blob_payload(blobs: dict) -> dict:

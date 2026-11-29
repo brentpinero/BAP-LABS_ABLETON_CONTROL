@@ -27,14 +27,15 @@ from typing import List, Optional
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import render as rd  # noqa: E402
-from project import FILE, HISTORY, Project, ProjectError, put_blob  # noqa: E402
-from song import Song  # noqa: E402
+from project import FILE, HISTORY_LIMIT, Project, ProjectError, blob_path, put_blob  # noqa: E402
+from song import PLUGIN_DIRS, Song  # noqa: E402
 
 RUNNER = Path(__file__).resolve().parent / "agent_runner.py"
 SANDBOX_EXEC = "/usr/bin/sandbox-exec"
 # last matching rule wins: everything readable and runnable, nothing written, nothing sent
 SANDBOX_PROFILE = '(version 1)(allow default)(deny network*)(deny file-write*)(allow file-write* (literal "/dev/null"))'
 DIFF_LIMIT = 200
+MAX_NEW_BLOB_BYTES = 256 * 1024 * 1024       # presets one script may add
 
 TOOLS = [
     {"name": "search_api",
@@ -109,16 +110,41 @@ def estimate_tokens(text: str) -> int:
         return (len(text) + 2) // 3
 
 
+def _number(value) -> bool:
+    return isinstance(value, (int, float)) and not isinstance(value, bool)
+
+
+def _check_bundle(plugin: dict) -> None:
+    """The engine and its helpers run outside the sandbox, so a script may only have them load
+    plugins from the system plugin folders, not a bundle from anywhere on disk."""
+    bundle = Path(str(plugin.get("bundle", ""))).resolve()
+    if not any(bundle.is_relative_to(Path(root).expanduser().resolve()) for root in PLUGIN_DIRS):
+        raise ProjectError(f"plugin bundle outside the plugin folders: {plugin.get('bundle')!r}")
+
+
+def _check_blobs(project: Project, directory: Path, new_blobs: List[bytes]) -> None:
+    """Every device preset reference must be a stored blob or one of the blobs being added."""
+    if sum(map(len, new_blobs)) > MAX_NEW_BLOB_BYTES:
+        raise ProjectError(f"more than {MAX_NEW_BLOB_BYTES} bytes of new blobs")
+    arriving = {"sha256:" + hashlib.sha256(data).hexdigest() for data in new_blobs}
+    for device in project.query("device"):
+        ref = device.get("state")
+        if ref and ref not in arriving and not blob_path(directory, ref).exists():
+            raise ProjectError(f"{device['id']}: preset {ref[:19]}... is not in blobs/")
+
+
 # ---- the engine, as the trusted side offers it to scripts -----------------------------------
 class LocalHost:
     """Engine operations for a Song, run in this process against the project directory."""
 
-    def __init__(self, directory: str | Path):
-        self.directory = Path(directory)
+    def __init__(self, directory: str | Path, dry_run: bool = False):
+        self.directory, self.dry_run = Path(directory), dry_run
         self.work = self.directory / "renders"
 
     def render(self, document: str, stems: bool = False, seconds: Optional[float] = None) -> dict:
         project = Project.loads(document)
+        for device in project.query("device"):
+            _check_bundle(device["plugin"])
         result = rd.render_project(project, self.directory, self.work / "mix.wav", seconds)
         if not result["ok"]:
             return result
@@ -129,13 +155,15 @@ class LocalHost:
         last = json.loads(last_path.read_text()) if last_path.exists() else {}
         now = {"mix": result["analysis"],
                **{tid: s["analysis"] for tid, s in result.get("stems", {}).items() if "analysis" in s}}
-        result["delta"] = {key: {k: round(v - last[key][k], 3) for k, v in a.items()
-                                 if isinstance(v, (int, float)) and isinstance(last[key].get(k), (int, float))}
-                           for key, a in now.items() if key in last}
-        last_path.write_text(json.dumps({**last, **now}))
+        result["delta"] = {key: {k: round(v - last[key][k], 3) for k, v in analysis.items()
+                                 if _number(v) and _number(last[key].get(k))}
+                           for key, analysis in now.items() if key in last}
+        if not self.dry_run:                               # a dry run must not move the baseline
+            last_path.write_text(json.dumps({**last, **now}))
         return result
 
     def plugin_parameters(self, plugin: dict) -> list:
+        _check_bundle(plugin)
         key = hashlib.sha256(json.dumps(plugin, sort_keys=True).encode()).hexdigest()[:16]
         cache = self.work / "plugin_params" / f"{key}.json"
         if not cache.exists():
@@ -165,7 +193,9 @@ def execute(directory: str | Path, code: str, author: str = "agent", label: str 
                              env={**os.environ, "PYTHONDONTWRITEBYTECODE": "1"})
     watchdog = threading.Timer(timeout, child.kill)
     watchdog.start()
-    host, done = LocalHost(directory), None
+    host, done = LocalHost(directory, dry_run), None
+    requests = {"render": lambda m: host.render(m["document"], m["stems"], m["seconds"]),
+                "plugin_parameters": lambda m: host.plugin_parameters(m["plugin"])}
     try:
         child.stdin.write(json.dumps({"code": code}) + "\n")
         child.stdin.flush()
@@ -175,10 +205,9 @@ def execute(directory: str | Path, code: str, author: str = "agent", label: str 
                 done = message
                 break
             try:
-                reply = (host.render(message["document"], message["stems"], message["seconds"])
-                         if message["op"] == "render" else {"params": host.plugin_parameters(message["plugin"])})
-            except (ProjectError, OSError, ValueError) as e:
-                reply = {"ok": False, "error": f"{type(e).__name__}: {e}"}
+                reply = {"value": requests[message["op"]](message)}
+            except (ProjectError, OSError, ValueError, KeyError) as e:
+                reply = {"raise": f"{type(e).__name__}: {e}"}        # raised inside the script
             child.stdin.write(json.dumps(reply) + "\n")
             child.stdin.flush()
     except (BrokenPipeError, json.JSONDecodeError):
@@ -192,24 +221,31 @@ def execute(directory: str | Path, code: str, author: str = "agent", label: str 
         return {**base, "error": f"the script did not finish (time limit {timeout} s): {stderr.strip()[-300:]}"}
     if not done["ok"]:
         return {**base, "error": done["error"], "stdout": done["stdout"]}
+    # The child's word is taken for one thing only: the new document, and only once it loads
+    # and its preset references resolve. History is not taken from it: this process replays
+    # the script's undo/redo steps on the saved project and records whatever else differs.
     try:
-        Project.loads(done["document"])                    # never save what does not load
-    except ProjectError as e:
+        saved = Project.load(directory)
+        steps = done["steps"]
+        if len(steps) > HISTORY_LIMIT or not set(steps) <= {"undo", "redo"}:
+            raise ProjectError("unexpected history steps")
+        for step in steps:
+            getattr(saved, step)()
+        new_blobs = [base64.b64decode(data) for data in done["blobs"].values()]
+        returned = Project.loads(done["document"])        # never save what does not load
+        _check_blobs(returned, directory, new_blobs)
+        saved.adopt(returned, author, label)
+    except (ProjectError, ValueError, KeyError, TypeError) as e:
         return {**base, "error": f"the script produced an invalid project: {e}", "stdout": done["stdout"]}
-    diff = _diff(before, done["document"])
-    committed = not dry_run and (bool(diff) or done["history"] != _read(directory / HISTORY))
+    diff = _diff(before, saved.dumps())
+    committed = not dry_run and bool(diff or steps)
     if committed:
-        for data in done["blobs"].values():
-            put_blob(directory, base64.b64decode(data))
-        (directory / FILE).write_text(done["document"], encoding="utf-8")
-        (directory / HISTORY).write_text(done["history"], encoding="utf-8")
+        for data in new_blobs:
+            put_blob(directory, data)
+        saved.save(directory)
     return {"ok": True, "result": done["result"], "stdout": done["stdout"], "changed": len(diff),
             "diff": diff[:DIFF_LIMIT] + ([f"... {len(diff) - DIFF_LIMIT} more lines"] if len(diff) > DIFF_LIMIT else []),
             "committed": committed, "sandboxed": sandboxed}
-
-
-def _read(path: Path) -> str:
-    return path.read_text(encoding="utf-8") if path.exists() else ""
 
 
 if __name__ == "__main__":

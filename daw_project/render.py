@@ -21,6 +21,7 @@ import sys
 from pathlib import Path
 from typing import Optional
 
+import numpy as np
 import soundfile as sf
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -38,7 +39,8 @@ TAIL_S = 2.0          # rendered past the last clip, for reverb and delay tails
 def compile_job(project: Project, directory: str | Path, seconds: Optional[float] = None,
                 solo: Optional[str] = None) -> dict:
     """The engine job for a project. Times stay in beats; the engine applies the tempo.
-    `solo`: a track id; every other track is muted (stem renders)."""
+    `solo`: a track id; the job holds that track alone (stem renders; pass `seconds` so every
+    stem is as long as the mix)."""
     directory = Path(directory)
     head = project.get("project")
     # one pass over the document (already in file order), grouped by what each record belongs to
@@ -51,6 +53,8 @@ def compile_job(project: Project, directory: str | Path, seconds: Optional[float
     all_tracks = children.get(("track", None), [])
     soloed = {solo} if solo else {t["id"] for t in all_tracks if t.get("solo", False)}
     for track in all_tracks:
+        if solo and track["id"] != solo:
+            continue                                       # a stem job carries its one track only
         chain = []
         for device in children.get(("device", track["id"]), []):
             if not device.get("enabled", True):
@@ -108,9 +112,11 @@ def _run_engine(job: dict, job_path: Path, timeout: float) -> dict:
     except subprocess.TimeoutExpired:
         return {"error": f"engine timed out after {timeout} s"}
     report = next((json.loads(line) for line in run.stdout.splitlines() if line.startswith("{")), None)
-    # a report means the engine ran the job; whether audio came out is the caller's check
-    # (the engine tool also exits non-zero when a render is silent)
-    return report if report is not None else {"error": run.stderr.strip()[-600:] or f"engine exit {run.returncode}"}
+    # Exit 0 or 1 with a report means the engine ran the job (1: it wrote no audio file, which
+    # is the caller's check). Anything else is a crash, whatever was printed before it.
+    if report is None or run.returncode not in (0, 1):
+        return {"error": run.stderr.strip()[-600:] or f"engine exit {run.returncode}"}
+    return report
 
 
 def render_project(project: Project, directory: str | Path, out_wav: str | Path, seconds: Optional[float] = None,
@@ -121,15 +127,20 @@ def render_project(project: Project, directory: str | Path, out_wav: str | Path,
     out_wav.parent.mkdir(parents=True, exist_ok=True)
     out_wav.unlink(missing_ok=True)                        # Tracktion's writer appends to an existing file
     report = _run_engine(job, out_wav.with_suffix(".job.json"), timeout)
-    if "error" in report or not out_wav.exists():
-        return {"ok": False, "error": report.get("error", "the engine wrote no audio")}
+    if "error" in report:
+        return {"ok": False, "error": report["error"]}
     # the engine's own report: a helper that failed mid-render plays silence, it does not exit
     failed = sum(b.get("errors", 0) + b.get("state_errors", 0) for b in report.get("bridged", []))
     if failed:
-        return {"ok": False, "error": f"{failed} plugin host errors during the render", "output": str(out_wav)}
-    audio, sr = sf.read(out_wav, dtype="float64", always_2d=True)
-    return {"ok": True, "output": str(out_wav), "sample_rate": sr, "tracks": len(job["project_tracks"]),
-            "analysis": analyze(audio, sr)}
+        return {"ok": False, "error": f"{failed} plugin host errors during the render"}
+    if out_wav.exists():
+        audio, sr = sf.read(out_wav, dtype="float64", always_2d=True)
+    else:
+        # Tracktion writes no file when the whole render is silent: that is a result, not a failure
+        sr = job["sample_rate"]
+        audio = np.zeros((int(job["seconds"] * sr), 2))
+    return {"ok": True, "output": str(out_wav) if out_wav.exists() else None, "silent": not out_wav.exists(),
+            "sample_rate": sr, "tracks": len(job["project_tracks"]), "analysis": analyze(audio, sr)}
 
 
 def render_stems(project: Project, directory: str | Path, out_dir: str | Path, seconds: Optional[float] = None,

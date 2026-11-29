@@ -1,0 +1,53 @@
+# daw_project: the project document and the agent API
+
+Phase 2 of `docs/agentic_daw_research.md`. Results and gate status are recorded there.
+
+| File | What it is |
+|---|---|
+| `project.py` | The project document: `project.jsonl` (one entity per line, stable IDs), `blobs/`, transactions, undo |
+| `song.py` | The `song` object agent code calls (tracks, clips, notes, devices, render, undo) |
+| `agent.py` | The two tools: `search_api` and `execute` (sandboxed child process) |
+| `agent_runner.py` | The child that runs one agent script |
+| `mcp_server.py` | The two tools over MCP (stdio) |
+| `render.py` | Compiles a project to an engine job, renders it, returns the analysis |
+| `migration.py` | The old 75-tool catalog mapped onto the new API, with coverage |
+
+## Use
+
+```bash
+python daw_project/mcp_server.py path/to/song     # MCP server; creates an empty song if needed
+python daw_project/agent.py describe              # what a model is told, with a token estimate
+python daw_project/migration.py                   # coverage of the old tool catalog
+python daw_project/render.py path/to/song out.wav # render from the command line
+```
+
+From Python:
+
+```python
+import agent
+agent.search_api("add notes")
+agent.execute("path/to/song", '''
+bass = song.add_track("Bass")
+clip = song.add_midi_clip(bass, 0, 4, [(36, 0, 0.5), (43, 2, 0.5)])
+song.add_device(bass, "kHs Distortion", params={"Drive": 0.7})
+result = song.render()["analysis"]["lufs_integrated"]
+''', label="bass line", dry_run=True)
+```
+
+## A project directory
+
+| Path | Keep in git? |
+|---|---|
+| `project.jsonl` | yes: the song |
+| `blobs/` | yes: plugin presets, named by content hash |
+| `history.jsonl` | optional: undo/redo stacks |
+| `renders/` | no: render output and caches |
+
+## Tests
+
+```bash
+python -m pytest daw_project -q
+```
+
+Rendering needs the patched engine and the plugin host built
+(`daw_bench/plughost_bridge/README.md`); those tests skip when they are missing.

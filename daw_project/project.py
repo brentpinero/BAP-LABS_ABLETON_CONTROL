@@ -3,6 +3,7 @@ project.py — the native project document (plan section 9, Phase 2).
 
 A project is a directory:
     project.jsonl      one entity per line, canonical order, UTF-8
+    history.jsonl      the undo/redo stacks (who changed what), so undo survives a restart
     blobs/<sha256>     plugin state and other binary data, named by content hash
 
 Why JSON Lines: Tracktion's own edit XML changes 48 of 100 lines on a no-op load -> save and
@@ -44,6 +45,8 @@ from typing import Any, Dict, Iterator, List, NamedTuple, Optional
 
 FORMAT = 1
 FILE = "project.jsonl"
+HISTORY = "history.jsonl"       # undo/redo stacks; local working state, safe to delete or gitignore
+HISTORY_LIMIT = 200
 
 class Kind(NamedTuple):
     rank: int            # file order of the kind
@@ -153,14 +156,34 @@ class Project:
 
     @classmethod
     def load(cls, directory: str | Path) -> "Project":
-        return cls.loads((Path(directory) / FILE).read_text(encoding="utf-8"))
+        project = cls.loads((Path(directory) / FILE).read_text(encoding="utf-8"))
+        history = Path(directory) / HISTORY
+        if history.exists():
+            project.loads_history(history.read_text(encoding="utf-8"))
+        return project
 
     def save(self, directory: str | Path) -> Path:
         directory = Path(directory)
         directory.mkdir(parents=True, exist_ok=True)
         path = directory / FILE
         path.write_text(self.dumps(), encoding="utf-8")
+        (directory / HISTORY).write_text(self.dumps_history(), encoding="utf-8")
         return path
+
+    def dumps_history(self) -> str:
+        """The undo and redo stacks, one change per line (the newest HISTORY_LIMIT undos)."""
+        lines = [json.dumps({"stack": stack, "author": c.author, "label": c.label, "before": c.before, "after": c.after},
+                            ensure_ascii=False, separators=(",", ":"))
+                 for stack, changes in (("undo", self.undo_stack[-HISTORY_LIMIT:]), ("redo", self.redo_stack))
+                 for c in changes]
+        return "".join(line + "\n" for line in lines)
+
+    def loads_history(self, text: str) -> None:
+        self.undo_stack, self.redo_stack = [], []
+        for line in text.splitlines():
+            entry = json.loads(line)
+            stack = self.undo_stack if entry["stack"] == "undo" else self.redo_stack
+            stack.append(Change(entry["author"], entry["label"], entry["before"], entry["after"]))
 
     def validate(self) -> None:
         if self.records.get("project", {}).get("kind") != "project":

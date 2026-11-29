@@ -574,7 +574,25 @@ What Phase 0 changed in the spec, from measurement rather than assumption: the d
 - **Transactions:** every change is attributed and all-or-nothing, with dry-run, a line diff, and one undo/redo stack.
 - **Engine binding (`render.py`):** a project compiles to one engine job and renders offline through the patched Tracktion with each track's devices in a plughost helper, returning integrated LUFS, true peak and the 7-band spectrum in the same call.
   - A parameter edit in the document is one line out, one line in, and changes the render; undo gives back the **same samples**.
-- **Not yet built:** the code-mode API (`search_api` + `execute`) on top of the model, stem deltas, automation and groups in the model, `.als` import, DAWproject export, and undo history that survives a restart.
+- **Code-mode API (2026-11-29), `daw_project/agent.py`, `song.py`, `mcp_server.py`.**
+  - **Two tools:** `search_api` and `execute`. What a model is given up front is **about 365 tokens** (1,504 characters; gate ≤ 2,000). `search_api` is generated from the docstrings of the 27 `song` methods.
+  - **`execute`** runs the agent's Python in a child process under macOS `sandbox-exec` (no network, no file writes, a time limit). One script is one attributed transaction with dry-run and the changed project lines in the reply. Undo history is saved in the project, so undo works across calls.
+  - **The engine stays outside the sandbox:** the script asks the trusted parent to render over a pipe, so one script can edit, render the uncommitted edit, and read LUFS, true peak, spectrum, per-track stems, and the delta from the previous render.
+  - **Migration list (`migration.py`), the gate's "77 behaviours":** the catalog has 75 distinct tools. **40 are reproduced** (each is a script the tests run through `execute`), **7 are obsolete by design** (UI selection, layout, save, raw keystrokes), and **28 wait on features**:
+
+    | Missing feature | Old tools blocked |
+    |---|---|
+    | Realtime transport and clip launching | 6 |
+    | Group tracks | 4 |
+    | Return tracks and sends | 4 |
+    | Warp, pitch and loop on audio clips (Phase 3) | 4 |
+    | Preset library | 2 |
+    | Devices on the master | 2 |
+    | Freeze and flatten | 2 |
+    | Routing, joining clips, reversing audio, plugin windows | 1 each |
+
+  - **Gate status:** tool count (2 of ≤ 5) and description size pass; behaviour coverage is 47 of 75, so the gate is **not yet met**.
+- **Not yet built:** the 28 behaviours above, automation in the model, `.als` import, DAWproject export, a real engine binary in place of `bridge_probe`, and restricting what sandboxed code can read (it can read any file the user can).
 
 ### Phase 3: Musical model (3 months)
 

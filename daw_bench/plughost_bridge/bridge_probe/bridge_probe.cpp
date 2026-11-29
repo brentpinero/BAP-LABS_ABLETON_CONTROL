@@ -698,7 +698,7 @@ struct BridgeBehaviour : public te::EngineBehaviour
 // Builds the edit's tracks from a compiled native project (daw_project/render.py):
 //   [{"volume_db", "pan", "mute", "chain": [{"bundle", "class_name"?, "preset"?, "params"?}],
 //     "clips": [{"type": "midi", "start", "length", "notes": [[pitch, start, length, velocity]]}
-//               | {"type": "audio", "start", "length", "offset", "file"}]}]
+//               | {"type": "audio", "start", "length", "offset", "file", "gain_db"?}]}]
 // Times are beats; note starts are relative to their clip. A track's whole device chain runs
 // as ONE bridged plugin (one helper). Tracks use the spec's -3 dB constant-power pan law.
 static bool buildProjectTracks (te::Edit& edit, const juce::Array<juce::var>& spec)
@@ -729,6 +729,7 @@ static bool buildProjectTracks (te::Edit& edit, const juce::Array<juce::var>& sp
                     clip->setTimeStretchMode (te::TimeStretcher::disabled);
                     clip->setUsesProxy (false);
                     clip->setResamplingQuality (te::ResamplingQuality::sincBest);
+                    clip->setGainDB ((float) (double) c.getProperty ("gain_db", 0.0));
                 }
                 else if (auto clip = track->insertMIDIClip (range, nullptr))
                 {
@@ -923,7 +924,7 @@ int run (const juce::var& job)
     {
         edit->ensureNumberOfAudioTracks (projectTracks != nullptr ? projectTracks->size() : numTracks);
         edit->tempoSequence.getTempo (0)->setBpm (tempo);
-        edit->getMasterVolumePlugin()->setVolumeDb (0.0f);
+        edit->getMasterVolumePlugin()->setVolumeDb ((float) (double) job.getProperty ("master_volume_db", 0.0));
     }
     if (projectTracks != nullptr && ! buildProjectTracks (*edit, *projectTracks))
         return 1;

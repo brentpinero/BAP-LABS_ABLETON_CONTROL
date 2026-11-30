@@ -25,6 +25,9 @@ Tracktion Edit ── te::ExternalPlugin ── PlughostInstance (JUCE AudioPlug
   for more than 300 ms, it calls `ph_recover_rt`, which recovers the chain from its snapshot
   into a new helper. The audio thread keeps its `ph_rt` handle throughout.
 
+The hosting classes (`PlughostInstance`, `PlughostFormat`) now live in `daw_engine/engine_host.h`,
+shared with the engine binary; `bridge_probe` is the benchmark around them.
+
 ## Build
 
 ```bash

@@ -9,13 +9,15 @@ Phase 2 of `docs/agentic_daw_research.md`. Results and gate status are recorded 
 | `agent.py` | The two tools: `search_api` and `execute` (sandboxed child process) |
 | `agent_runner.py` | The child that runs one agent script |
 | `mcp_server.py` | The two tools over MCP (stdio) |
-| `render.py` | Compiles a project to an engine job, renders it, returns the analysis |
+| `render.py` | Compiles a project to an engine job, renders it, returns the analysis; `EngineSession` for live playback |
 | `migration.py` | The old 75-tool catalog mapped onto the new API, with coverage |
 
 ## Use
 
 ```bash
 python daw_project/mcp_server.py path/to/song     # MCP server; creates an empty song if needed
+                                                  # song.play() uses the default audio output;
+                                                  # DAW_ENGINE_DEVICE=none makes it silent
 python daw_project/agent.py describe              # what a model is told, with a token estimate
 python daw_project/migration.py                   # coverage of the old tool catalog
 python daw_project/render.py path/to/song out.wav # render from the command line
@@ -50,5 +52,6 @@ result = song.render()["analysis"]["lufs_integrated"]
 python -m pytest daw_project -q
 ```
 
-Rendering needs the patched engine and the plugin host built
-(`daw_bench/plughost_bridge/README.md`); those tests skip when they are missing.
+Rendering and playback need the engine built (`daw_engine/CMakeLists.txt` lists the steps) and
+the plugin host helper (`daw_bench/host_bakeoff/README.md`); those tests skip when they are
+missing. Tests play into a silent virtual device, never the speakers.

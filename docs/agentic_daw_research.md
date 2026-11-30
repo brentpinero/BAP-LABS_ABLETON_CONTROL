@@ -586,10 +586,11 @@ What Phase 0 changed in the spec, from measurement rather than assumption: the d
     | Date | Reproduced | Obsolete by design | Waiting on a feature |
     |---|---|---|---|
     | 2026-11-29, first cut | 40 | 7 | 28 |
-    | 2026-11-29, mixing structure and clip tools | **57** | 7 | **11** |
+    | 2026-11-29, mixing structure and clip tools | 57 | 7 | 11 |
+    | 2026-11-29, real-time transport | **61** | 7 | **7** |
 
-    The 11 left: realtime transport and clip launching (6), warp, pitch and loop on audio clips (4, Phase 3), plugin windows (1, Phase 6).
-  - **Gate status:** tool count (2 of ≤ 5) and description size (about 388 tokens for 36 methods) pass; behaviour coverage is 64 of 75, so the gate is **not yet met**.
+    The 7 left: warp, pitch and loop on audio clips (4, Phase 3), clip launching (2, needs a session view, Phase 3), plugin windows (1, Phase 6).
+  - **Gate status:** tool count (2 of ≤ 5) and description size (about 396 tokens for 40 methods) pass; behaviour coverage is 68 of 75, and every remaining tool belongs to a later phase.
 - **Mixing structure (2026-11-29), measured against flat equivalents (`test_render.py`):** group tracks, return tracks with sends, and devices on the master.
 
   | Check | Null (dBFS) |
@@ -604,7 +605,11 @@ What Phase 0 changed in the spec, from measurement rather than assumption: the d
   - **Decision [I]: groups and returns are transparent at centre.** The −3 dB pan law applies to every fader in Tracktion, so a bus would drop already-panned signal by 3 dB. Buses get 3.01 dB of make-up (0 dB centre, +3 dB hard-panned).
   - **Gotchas:** Tracktion's renderer skips master plugins unless `useMasterPlugins` is set. Solo keeps the groups above a soloed track and every return audible.
 - **Freeze, flatten, join, reverse, presets (2026-11-29):** a frozen or flattened track nulls against the live one below −100 dBFS with its fader, pan and sends still working, and unfreeze restores the project file byte for byte. MIDI clips join in the document; audio reverses into a new file in the project's `audio/` folder; installed `.vstpreset` files are listed for `add_device`.
-- **Not yet built:** the 11 behaviours above, automation in the model, `.als` import, DAWproject export, a real engine binary in place of `bridge_probe`, stems for groups and returns, one engine process for all stems, and restricting what sandboxed code can read (it can read any file the user can).
+- **The engine binary and real-time transport (2026-11-29), `daw_engine/`.** The hosting code shared with the bridge benchmark moved to `daw_engine/engine_host.h`; `daw_engine` is the product's own binary with three jobs: `render`, `params`, and `session`.
+  - **Session:** a live engine that takes `load`, `play`, `stop`, `seek`, `position` on stdin. The MCP server owns one and starts it on the first `song.play()`. Measured on the virtual device: 1.8 s to start, 0.5 s to load a song, and playback advances 0.992 s per second of wall time; the same on the real CoreAudio device (1.48 s after 1.5 s).
+  - **The playing song follows the document:** after a committed `execute`, the engine is given the new song and carries on from the same position (a reload of about 0.5 s, so audible as a gap).
+  - **Not in the session yet:** offline renders (each render still starts its own process), recovery of a crashed helper, the shared device workgroup from the bridge benchmark, and incremental edits without a reload.
+- **Not yet built:** the 7 behaviours above, automation in the model, `.als` import, DAWproject export, stems for groups and returns, renders inside the live session, and restricting what sandboxed code can read (it can read any file the user can).
 
 ### Phase 3: Musical model (3 months)
 

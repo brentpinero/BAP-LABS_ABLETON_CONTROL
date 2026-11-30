@@ -66,8 +66,8 @@ def test_migration_list_is_the_old_catalog_exactly():
     names = set(re.findall(r'"([a-z_]+)":\s*"', catalog)) - {"description"}
     assert names == set(migration.MIGRATION) and len(names) == 75
     c = migration.coverage()
-    assert (c["done"], c["by_design"], c["later"]) == (57, 7, 11)
-    assert sorted(len(tools) for tools in c["missing_features"].values()) == [1, 4, 6]   # windows, warp, realtime
+    assert (c["done"], c["by_design"], c["later"]) == (61, 7, 7)
+    assert sorted(len(tools) for tools in c["missing_features"].values()) == [1, 2, 4]   # windows, clip launch, warp
     assert all(migration.MIGRATION[tool][0] == "done" for tool in migration.NEEDS_ENGINE)
 
 
@@ -81,7 +81,11 @@ def test_migrated_tool_runs_through_execute(tmp_path, tool):
 @needs_engine
 @pytest.mark.parametrize("tool", sorted(migration.NEEDS_ENGINE))
 def test_migrated_tool_runs_through_execute_with_the_engine(tmp_path, tool):
-    r = agent.execute(fixture_song(tmp_path), migration.PRELUDE + migration.MIGRATION[tool][1], dry_run=True)
+    transport = agent.Transport(fixture_song(tmp_path), device="none")          # silent virtual device
+    try:
+        r = agent.execute(tmp_path, migration.PRELUDE + migration.MIGRATION[tool][1], dry_run=True, transport=transport)
+    finally:
+        transport.close()
     assert r["ok"], (tool, r)
     if tool == "get_device_parameters":
         drive = next(p for p in r["result"] if p["title"] == "Drive")
@@ -233,6 +237,7 @@ def test_mcp_server_offers_the_same_two_tools_and_runs_them(tmp_path):
     pytest.importorskip("mcp")
     import mcp_server
     server = mcp_server.build(tmp_path / "new_song")                 # created on first use
+    assert server.transport.engine is None                            # the live engine starts on the first play
     tools = {t.name: t for t in asyncio.run(server.list_tools())}
     assert set(tools) == {"search_api", "execute"}
     assert tools["execute"].description == agent.TOOLS[1]["description"]
@@ -323,6 +328,48 @@ result = {"before": before, "after": after["analysis"]["lufs_integrated"], "delt
     out = r["result"]
     assert r["ok"] and r["committed"] and 11.5 < out["before"] - out["after"] < 12.5
     assert -12.5 < out["delta"]["tdrums"]["lufs_integrated"] < -11.5 and "mix" in out["delta"]
+
+
+# ---- real-time playback ----------------------------------------------------------------------
+@needs_engine
+def test_scripts_play_seek_and_stop_in_real_time_and_playback_follows_edits(tmp_path):
+    import time
+    d = fixture_song(tmp_path)
+    transport = agent.Transport(d, device="none")
+    try:
+        r = agent.execute(d, '''
+import time
+started = song.play(4.0)
+time.sleep(1.0)
+later = song.position()
+jumped = song.seek(1.0)
+stopped = song.stop()
+result = [started, later, jumped, stopped]
+''', dry_run=True, transport=transport)
+        assert r["ok"], r
+        started, later, jumped, stopped = r["result"]
+        assert started == {"beats": 4.0, "seconds": 2.0, "playing": True}
+        assert 5.6 < later["beats"] < 6.4 and later["playing"]            # 1 s at 120 BPM is 2 beats
+        assert jumped["beats"] == 1.0 and jumped["playing"] and not stopped["playing"]
+
+        # the song changes while it plays: the engine is given the new song and carries on from the same place
+        assert agent.execute(d, "result = song.play(2.0)", transport=transport)["result"]["playing"]
+        loaded = transport.loaded
+        edit = agent.execute(d, "song.set_tempo(60)\nresult = song.position()", label="half speed", transport=transport)
+        assert edit["committed"] and transport.loaded != loaded
+        now = transport.engine.position()
+        assert now["playing"] and 2.0 <= now["beats"] < 4.0
+        time.sleep(1.0)
+        assert 0.8 < transport.engine.position()["beats"] - now["beats"] < 1.2      # 1 s at 60 BPM is 1 beat
+        assert not agent.execute(d, "result = song.stop()", transport=transport)["result"]["playing"]
+    finally:
+        transport.close()
+    assert transport.engine is None
+
+
+def test_playback_without_a_live_engine_says_where_to_find_one(tmp_path):
+    r = agent.execute(fixture_song(tmp_path), "song.play()", dry_run=True)
+    assert not r["ok"] and "MCP server" in r["error"]
 
 
 # ---- groups, returns, sends, master --------------------------------------------------------

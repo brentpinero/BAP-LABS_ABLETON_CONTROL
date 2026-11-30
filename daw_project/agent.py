@@ -34,7 +34,8 @@ RUNNER = Path(__file__).resolve().parent / "agent_runner.py"
 SANDBOX_EXEC = "/usr/bin/sandbox-exec"
 # last matching rule wins: everything readable and runnable, nothing written, nothing sent
 SANDBOX_PROFILE = '(version 1)(allow default)(deny network*)(deny file-write*)(allow file-write* (literal "/dev/null"))'
-HOST_OPS = ("render", "plugin_parameters", "freeze_audio", "reverse_audio")   # what a script may ask of LocalHost
+# what a script may ask of LocalHost
+HOST_OPS = ("render", "plugin_parameters", "freeze_audio", "reverse_audio", "play", "stop", "seek", "position")
 DIFF_LIMIT = 200
 MAX_NEW_BLOB_BYTES = 256 * 1024 * 1024       # presets one script may add
 
@@ -136,12 +137,64 @@ def _check_blobs(project: Project, directory: Path, new_blobs: List[bytes]) -> N
 
 
 # ---- the engine, as the trusted side offers it to scripts -----------------------------------
+class Transport:
+    """The live engine for one project: started on first use, and given the song again whenever
+    it has changed (it keeps its place, and keeps playing if it was). Whoever owns it outlives
+    single `execute` calls: the MCP server, or a test."""
+
+    def __init__(self, directory: str | Path, device: str = "coreaudio"):
+        self.directory, self.device = Path(directory), device
+        self.engine: Optional[rd.EngineSession] = None
+        self.loaded: Optional[str] = None                  # digest of the document the engine holds
+
+    def sync(self, document: str) -> rd.EngineSession:
+        """The engine, holding `document`."""
+        if self.engine is None or self.engine.process.poll() is not None:
+            self.engine, self.loaded = rd.EngineSession(self.device, work=self.directory / "renders"), None
+        digest = hashlib.sha256(document.encode()).hexdigest()
+        if digest != self.loaded:
+            project = Project.loads(document)
+            for device in project.query("device"):
+                _check_bundle(device["plugin"])
+            was = self.engine.position() if self.loaded else {"beats": 0.0, "playing": False}
+            self.engine.load(project, self.directory)
+            self.loaded = digest
+            (self.engine.play if was["playing"] else self.engine.seek)(was["beats"])
+        return self.engine
+
+    def close(self) -> None:
+        if self.engine is not None:
+            self.engine.close()
+        self.engine = self.loaded = None
+
+
 class LocalHost:
     """Engine operations for a Song, run in this process against the project directory."""
 
-    def __init__(self, directory: str | Path, dry_run: bool = False):
-        self.directory, self.dry_run = Path(directory), dry_run
+    def __init__(self, directory: str | Path, dry_run: bool = False, transport: Optional[Transport] = None):
+        self.directory, self.dry_run, self.transport = Path(directory), dry_run, transport
         self.work = self.directory / "renders"
+
+    def _live(self, document: str, reload: bool) -> rd.EngineSession:
+        """The live engine; play and seek take the script's current song, stop and position
+        only need one to be loaded."""
+        if self.transport is None:
+            raise ProjectError("no live engine here: real-time playback runs through the MCP server")
+        if reload or self.transport.loaded is None or self.transport.engine.process.poll() is not None:
+            return self.transport.sync(document)
+        return self.transport.engine
+
+    def play(self, document: str, beats: Optional[float] = None) -> dict:
+        return self._live(document, True).play(beats)
+
+    def seek(self, document: str, beats: float) -> dict:
+        return self._live(document, True).seek(beats)
+
+    def stop(self, document: str) -> dict:
+        return self._live(document, False).stop()
+
+    def position(self, document: str) -> dict:
+        return self._live(document, False).position()
 
     def render(self, document: str, stems: bool = False, seconds: Optional[float] = None) -> dict:
         project = Project.loads(document)
@@ -192,8 +245,9 @@ def _diff(before: str, after: str) -> List[str]:
 
 
 def execute(directory: str | Path, code: str, author: str = "agent", label: str = "", dry_run: bool = False,
-            timeout: float = 300, sandbox: bool = True) -> dict:
-    """Runs `code` against the project in `directory` (see TOOLS for the contract)."""
+            timeout: float = 300, sandbox: bool = True, transport: Optional[Transport] = None) -> dict:
+    """Runs `code` against the project in `directory` (see TOOLS for the contract). `transport`:
+    the live engine scripts may play through; after a commit it is given the new song."""
     directory = Path(directory).resolve()
     before = (directory / FILE).read_text(encoding="utf-8")
     command = [sys.executable, str(RUNNER), str(directory), author, label]
@@ -204,7 +258,7 @@ def execute(directory: str | Path, code: str, author: str = "agent", label: str 
                              env={**os.environ, "PYTHONDONTWRITEBYTECODE": "1"})
     watchdog = threading.Timer(timeout, child.kill)
     watchdog.start()
-    host, done = LocalHost(directory, dry_run), None
+    host, done = LocalHost(directory, dry_run, transport), None
     try:
         child.stdin.write(json.dumps({"code": code}) + "\n")
         child.stdin.flush()
@@ -254,6 +308,11 @@ def execute(directory: str | Path, code: str, author: str = "agent", label: str 
         for data in new_blobs:
             put_blob(directory, data)
         saved.save(directory)
+        if transport is not None and transport.loaded is not None:
+            try:
+                transport.sync(saved.dumps())              # what is playing follows what was saved
+            except ProjectError:
+                transport.close()                          # it will start again on the next play
     return {"ok": True, "result": done["result"], "stdout": done["stdout"], "changed": len(diff),
             "diff": diff[:DIFF_LIMIT] + ([f"... {len(diff) - DIFF_LIMIT} more lines"] if len(diff) > DIFF_LIMIT else []),
             "committed": committed, "sandboxed": sandboxed}

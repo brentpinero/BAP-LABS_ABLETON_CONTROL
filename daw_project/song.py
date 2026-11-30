@@ -371,6 +371,23 @@ class Song:
         """Render the song as it is now (uncommitted edits included): {ok, output, analysis: {lufs_integrated, true_peak_dbtp, band_energy_fractions, ...}, delta vs the previous render, stems per track if asked}."""
         return self.host.render(self.project.dumps(), stems, seconds)
 
+    # ---- real-time playback ---------------------------------------------------------------
+    def play(self, start: Optional[float] = None) -> dict:
+        """Play the song in real time as it is now (uncommitted edits included) from `start` beats (default: where it is); returns {beats, seconds, playing}."""
+        return self.host.play(self.project.dumps(), None if start is None else float(start))
+
+    def stop(self) -> dict:
+        """Stop real-time playback; returns {beats, seconds, playing}."""
+        return self.host.stop(self.project.dumps())
+
+    def seek(self, beats: float) -> dict:
+        """Move the playhead to `beats` (playing or stopped); returns {beats, seconds, playing}."""
+        return self.host.seek(self.project.dumps(), float(beats))
+
+    def position(self) -> dict:
+        """Where the playhead is: {beats, seconds, playing}."""
+        return self.host.position(self.project.dumps())
+
     # ---- history --------------------------------------------------------------------------
     def history(self, limit: int = 10) -> List[dict]:
         """The latest committed changes, newest first: author, label, records touched."""

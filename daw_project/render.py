@@ -9,8 +9,9 @@ device chain hosted out of process by plughost, then measures the result, so a r
 answers with numbers (plan section 9, requirements 6 and 7): integrated LUFS, true peak,
 and the repo's 7-band spectrum.
 
-The engine binary is the bridge spike's `bridge_probe` (build: daw_bench/plughost_bridge/
-README.md). A device's `state` blob is its native preset (.vstpreset / .aupreset bytes).
+The engine is `daw_engine` (daw_engine/, build steps in its CMakeLists.txt). `EngineSession`
+keeps one alive for real-time playback. A device's `state` blob is its native preset
+(.vstpreset / .aupreset bytes).
 """
 from __future__ import annotations
 
@@ -32,7 +33,8 @@ sys.path.insert(0, str(ROOT))
 
 from project import Project, ProjectError, blob_path, get_blob  # noqa: E402
 
-ENGINE = ROOT / "build/bridge_probe/bridge_probe_artefacts/Release/bridge_probe"
+ENGINE = ROOT / "build/daw_engine/daw_engine_artefacts/Release/daw_engine"      # daw_engine/CMakeLists.txt
+REPLY = "@@ "         # the engine's answers on stdout start with this (it also logs there)
 HELPER = Path(os.environ.get("PLUGHOST_HELPER") or ROOT / "build/host_rs/PlughostHelper.app/Contents/MacOS/plughost-helper")
 PLUGIN_FIELDS = ("format", "bundle", "class_name", "au")
 BUS_MAKEUP_DB = 20.0 * math.log10(math.sqrt(2.0))      # undoes the -3 dB pan law at centre
@@ -146,7 +148,7 @@ def compile_job(project: Project, directory: str | Path, seconds: Optional[float
                                  for send in children.get(("send", track["id"]), [])
                                  if solo is None and by_id[send["to"]].get("type") == "return"],
                        "chain": _chain(children.get(("device", track["id"]), []), directory), "clips": clips})
-    return {"mode": "offline", "plugin": "bridge", "block": 512, "sum_64bit": True,
+    return {"block": 512, "sum_64bit": True,
             "master_volume_db": 0.0 if prefader else head.get("master_volume_db", 0.0),
             "master_chain": [] if solo is not None else _chain(children.get(("device", "project"), []), directory),
             "sample_rate": head.get("sample_rate", 48000), "tempo": head["tempo"],
@@ -164,18 +166,16 @@ def analyze(audio, sr: int) -> dict:
     return report
 
 
-def _run_engine(job: dict, job_path: Path, timeout: float) -> dict:
-    """Runs one engine job; returns the engine's report, or {"error": ...}."""
+def _run_engine(mode: str, job: dict, job_path: Path, timeout: float) -> dict:
+    """Runs one engine job ("render" or "params"); returns the engine's report, or {"error": ...}."""
     job_path.parent.mkdir(parents=True, exist_ok=True)
     job_path.write_text(json.dumps({**job, "helper": str(HELPER)}))
     try:
-        run = subprocess.run([str(ENGINE), str(job_path)], capture_output=True, text=True, timeout=timeout)
+        run = subprocess.run([str(ENGINE), mode, str(job_path)], capture_output=True, text=True, timeout=timeout)
     except subprocess.TimeoutExpired:
         return {"error": f"engine timed out after {timeout} s"}
-    report = next((json.loads(line) for line in run.stdout.splitlines() if line.startswith("{")), None)
-    # Exit 0 or 1 with a report means the engine ran the job (1: it wrote no audio file, which
-    # is the caller's check). Anything else is a crash, whatever was printed before it.
-    if report is None or run.returncode not in (0, 1):
+    report = next((json.loads(line[len(REPLY):]) for line in run.stdout.splitlines() if line.startswith(REPLY)), None)
+    if report is None or run.returncode != 0:              # a crash, whatever was printed before it
         return {"error": run.stderr.strip()[-600:] or f"engine exit {run.returncode}"}
     return report
 
@@ -187,12 +187,12 @@ def render_project(project: Project, directory: str | Path, out_wav: str | Path,
     job = {**compile_job(project, directory, seconds, solo), "output": str(out_wav)}
     out_wav.parent.mkdir(parents=True, exist_ok=True)
     out_wav.unlink(missing_ok=True)                        # Tracktion's writer appends to an existing file
-    report = _run_engine(job, out_wav.with_suffix(".job.json"), timeout)
+    report = _run_engine("render", job, out_wav.with_suffix(".job.json"), timeout)
     if "error" in report:
         return {"ok": False, "error": report["error"]}
     if _plugin_failures(report):
         return {"ok": False, "error": f"{_plugin_failures(report)} plugin host errors during the render"}
-    if out_wav.exists():
+    if report.get("wrote_audio") and out_wav.exists():
         audio, sr = sf.read(out_wav, dtype="float64", always_2d=True)
     else:
         # Tracktion writes no file when the whole render is silent: that is a result, not a failure
@@ -226,7 +226,7 @@ def freeze_audio(project: Project, directory: str | Path, track: str, timeout: f
     out.parent.mkdir(parents=True, exist_ok=True)
     out.unlink(missing_ok=True)
     job = compile_job(project, directory, mix_seconds(project), solo=track, prefader=True)
-    report = _run_engine({**job, "output": str(out)}, out.with_suffix(".job.json"), timeout)
+    report = _run_engine("render", {**job, "output": str(out)}, out.with_suffix(".job.json"), timeout)
     if "error" in report or _plugin_failures(report):
         raise ProjectError(f"could not render track {track}: {report.get('error', 'plugin host errors')}")
     if not out.exists():
@@ -276,13 +276,83 @@ def plugin_parameters(plugin: dict, work: str | Path, timeout: float = 120) -> l
     """The parameters a plugin reports ([{"id", "title", "units", "value", "default", "steps"}]),
     asked of a fresh instance in a plugin host helper. Raises ProjectError when it cannot load."""
     slot = {k: v for k, v in plugin.items() if k in PLUGIN_FIELDS}
-    work = Path(work)
-    report = _run_engine({"mode": "offline", "plugin": "bridge", "block": 512, "sample_rate": 48000, "tracks": 1,
-                          "seconds": 0.1, "chain": [slot], "list_params": True, "output": str(work / "params.wav")},
-                         work / "params.job.json", timeout)
+    report = _run_engine("params", {"plugin": slot}, Path(work) / "params.job.json", timeout)
     if "params" not in report:
         raise ProjectError(f"could not load {plugin.get('bundle')}: {report.get('error', 'no parameters reported')}")
     return report["params"]
+
+
+class EngineSession:
+    """A live engine process that plays a project in real time (daw_engine session).
+
+        with EngineSession(device="none") as engine:      # "coreaudio": the default output device
+            engine.load(project, directory)
+            engine.play(beats=4.0); engine.position(); engine.stop()
+
+    Every call answers {"beats", "seconds", "playing"}. `device="none"` plays into a virtual device
+    paced to the clock: silent, for tests and for machines with no audio output."""
+
+    def __init__(self, device: str = "coreaudio", sample_rate: int = 48000, block: int = 512,
+                 work: Optional[str | Path] = None, timeout: float = 60.0):
+        import tempfile
+        self.timeout = timeout
+        self.work = Path(work) if work else Path(tempfile.mkdtemp(prefix="daw_engine_"))
+        self.work.mkdir(parents=True, exist_ok=True)
+        job_path = self.work / "session.job.json"
+        job_path.write_text(json.dumps({"helper": str(HELPER), "device": device, "sample_rate": sample_rate, "block": block}))
+        self.process = subprocess.Popen([str(ENGINE), "session", str(job_path)], stdin=subprocess.PIPE,
+                                        stdout=subprocess.PIPE, stderr=open(self.work / "session.log", "w"), text=True)
+        self._read()                                       # the engine says when it is ready
+
+    def _read(self) -> dict:
+        import select
+        while True:
+            ready, _, _ = select.select([self.process.stdout], [], [], self.timeout)
+            line = self.process.stdout.readline() if ready else ""
+            if not line:
+                log = (self.work / "session.log").read_text()[-400:]
+                raise ProjectError(f"the engine session {'ended' if ready else 'did not answer'}: {log.strip()}")
+            if line.startswith(REPLY):
+                return json.loads(line[len(REPLY):])
+
+    def _ask(self, command: dict) -> dict:
+        self.process.stdin.write(json.dumps(command) + "\n")
+        self.process.stdin.flush()
+        answer = self._read()
+        if not answer.get("ok"):
+            raise ProjectError(f"engine: {answer.get('error', 'the command failed')}")
+        return {k: answer[k] for k in ("beats", "seconds", "playing") if k in answer}
+
+    def load(self, project: Project, directory: str | Path) -> dict:
+        """Makes `project` the playing song (stopped, at the start). Call again after edits."""
+        return self._ask({"cmd": "load", "job": compile_job(project, directory)})
+
+    def play(self, beats: Optional[float] = None) -> dict:
+        return self._ask({"cmd": "play", **({} if beats is None else {"beats": float(beats)})})
+
+    def stop(self) -> dict:
+        return self._ask({"cmd": "stop"})
+
+    def seek(self, beats: float) -> dict:
+        return self._ask({"cmd": "seek", "beats": float(beats)})
+
+    def position(self) -> dict:
+        return self._ask({"cmd": "position"})
+
+    def close(self) -> None:
+        if self.process.poll() is None:
+            try:
+                self.process.stdin.write(json.dumps({"cmd": "quit"}) + "\n")
+                self.process.stdin.flush()
+                self.process.wait(timeout=10)
+            except (OSError, subprocess.TimeoutExpired):
+                self.process.kill()
+
+    def __enter__(self) -> "EngineSession":
+        return self
+
+    def __exit__(self, *exc) -> None:
+        self.close()
 
 
 if __name__ == "__main__":

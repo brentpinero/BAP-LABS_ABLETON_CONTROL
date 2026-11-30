@@ -5,9 +5,14 @@ mcp_server.py — the two agent tools over MCP (stdio).
 
 The project directory is created (an empty song at 120 BPM) if it does not exist yet. The tool
 descriptions are agent.TOOLS, so a client sees exactly what agent.describe() measures.
+
+The server owns the live engine that song.play() uses; it starts on the first play. It plays
+through the default audio output, or set DAW_ENGINE_DEVICE=none for a silent virtual device.
 """
 from __future__ import annotations
 
+import atexit
+import os
 import sys
 from pathlib import Path
 
@@ -26,6 +31,9 @@ def build(directory: str | Path, author: str = "agent") -> FastMCP:
     if not (directory / FILE).exists():
         Project.new().save(directory)
     server = FastMCP("agent-daw")
+    transport = agent.Transport(directory, os.environ.get("DAW_ENGINE_DEVICE", "coreaudio"))
+    atexit.register(transport.close)
+    server.transport = transport                           # for whoever embeds the server
 
     @server.tool(description=DESCRIPTIONS["search_api"])
     def search_api(query: str = "", limit: int = 8) -> list:
@@ -33,7 +41,7 @@ def build(directory: str | Path, author: str = "agent") -> FastMCP:
 
     @server.tool(description=DESCRIPTIONS["execute"])
     def execute(code: str, label: str = "", dry_run: bool = False) -> dict:
-        return agent.execute(directory, code, author=author, label=label, dry_run=dry_run)
+        return agent.execute(directory, code, author=author, label=label, dry_run=dry_run, transport=transport)
 
     return server
 

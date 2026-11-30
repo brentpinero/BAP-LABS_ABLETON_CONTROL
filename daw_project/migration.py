@@ -20,7 +20,7 @@ dev = song.devices(bass)[0]["id"]
 midi, audio = song.clips(bass)[0]["id"], song.clips(drums)[0]["id"]
 '''
 
-REALTIME = "realtime transport and clip launching (the engine only renders offline so far)"
+REALTIME = "clip launching (a session view of clip slots, Phase 3)"
 WARP = "warp, pitch and loop on audio clips (Phase 3)"
 UI = "there is no UI selection or layout: records are addressed by id"
 
@@ -29,8 +29,8 @@ MIGRATION = {
     "get_session_info": ("done", "result = song.info()"),
     "get_all_tracks": ("done", "result = song.tracks()"),
     "set_tempo": ("done", "song.set_tempo(128)"),
-    "start_playback": ("later", REALTIME),
-    "stop_playback": ("later", REALTIME),
+    "start_playback": ("done", "result = song.play()"),
+    "stop_playback": ("done", "song.play()\nresult = song.stop()"),
     # track
     "create_midi_track": ("done", 'result = song.add_track("Keys")'),
     "create_audio_track": ("done", 'result = song.add_track("Vox", index=0)'),
@@ -81,8 +81,8 @@ MIGRATION = {
     "set_clip_warp_mode": ("later", WARP),
     "get_clip_warp_markers": ("later", WARP),
     # transport
-    "get_current_position": ("later", REALTIME),
-    "set_current_position": ("later", REALTIME),
+    "get_current_position": ("done", "result = song.position()"),
+    "set_current_position": ("done", "result = song.seek(8.0)"),
     # selection, smart select
     "select_track": ("by_design", UI),
     "select_clip": ("by_design", UI),
@@ -116,7 +116,8 @@ MIGRATION = {
 
 # scripts that need the engine binary or the Kilohearts test plugins installed to run
 NEEDS_ENGINE = {"get_device_parameters", "automator_export", "load_browser_item", "vst_register",
-                "get_master_device_parameters", "set_master_device_parameter", "automator_freeze", "automator_flatten"}
+                "get_master_device_parameters", "set_master_device_parameter", "automator_freeze", "automator_flatten",
+                "start_playback", "stop_playback", "get_current_position", "set_current_position"}
 
 
 def coverage() -> dict:

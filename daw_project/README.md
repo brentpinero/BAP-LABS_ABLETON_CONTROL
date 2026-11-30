@@ -11,6 +11,7 @@ Phase 2 of `docs/agentic_daw_research.md`. Results and gate status are recorded 
 | `mcp_server.py` | The two tools over MCP (stdio) |
 | `render.py` | Compiles a project to an engine job, renders it, returns the analysis; `EngineSession` for live playback |
 | `migration.py` | The old 75-tool catalog mapped onto the new API, with coverage |
+| `als_import.py` | Ableton Live sets into a project (`set.als out_dir`, or `--survey list.txt out_dir`) |
 
 ## Use
 

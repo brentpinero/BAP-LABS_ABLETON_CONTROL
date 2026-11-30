@@ -136,6 +136,12 @@ def _check_bundle(plugin: dict) -> None:
         raise ProjectError(f"plugin bundle outside the plugin folders: {plugin.get('bundle')!r}")
 
 
+def _check_bundles(devices: List[dict]) -> None:
+    for device in devices:
+        if rd.playable(device):                            # placeholders never reach the engine
+            _check_bundle(device["plugin"])
+
+
 def _check_blobs(project: Project, directory: Path, new_blobs: List[bytes]) -> None:
     """Every device preset reference must be a stored blob or one of the blobs being added."""
     if sum(map(len, new_blobs)) > MAX_NEW_BLOB_BYTES:
@@ -165,8 +171,7 @@ class Transport:
         digest = hashlib.sha256(document.encode()).hexdigest()
         if digest != self.loaded:
             project = Project.loads(document)
-            for device in project.query("device"):
-                _check_bundle(device["plugin"])
+            _check_bundles(project.query("device"))
             was = self.engine.position() if self.loaded else {"beats": 0.0, "playing": False}
             self.loaded = None                             # a failed load leaves the engine with no song
             self.engine.load(project, self.directory)
@@ -214,8 +219,7 @@ class LocalHost:
 
     def render(self, document: str, stems: bool = False, seconds: Optional[float] = None) -> dict:
         project = Project.loads(document)
-        for device in project.query("device"):
-            _check_bundle(device["plugin"])
+        _check_bundles(project.query("device"))
         result = rd.render_project(project, self.directory, self.work / "mix.wav", seconds)
         if not result["ok"]:
             return result
@@ -235,8 +239,7 @@ class LocalHost:
 
     def freeze_audio(self, document: str, track: str) -> dict:
         project = Project.loads(document)
-        for device in project.query("device", track=track):
-            _check_bundle(device["plugin"])
+        _check_bundles(project.query("device", track=track))
         return rd.freeze_audio(project, self.directory, track)
 
     def reverse_audio(self, file: str, offset_s: float, length_s: float) -> str:

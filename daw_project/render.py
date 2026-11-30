@@ -41,11 +41,18 @@ BUS_MAKEUP_DB = 20.0 * math.log10(math.sqrt(2.0))      # undoes the -3 dB pan la
 TAIL_S = 2.0          # rendered past the last clip, for reverb and delay tails
 
 
+def playable(device: dict) -> bool:
+    """Whether the engine hosts this device: switched on, and a plugin it can load. Imported
+    sets also hold placeholders for devices it cannot (Live's own, plugins not installed)."""
+    plugin = device["plugin"]
+    return device.get("enabled", True) and ("bundle" in plugin or "au" in plugin)
+
+
 def _chain(devices: list, directory: Path) -> list:
-    """Engine slots for a chain of device records (disabled devices are left out)."""
+    """Engine slots for a chain of device records (devices that cannot play are left out)."""
     chain = []
     for device in devices:
-        if not device.get("enabled", True):
+        if not playable(device):
             continue
         slot = {k: v for k, v in device["plugin"].items() if k in PLUGIN_FIELDS}
         if device.get("state"):
@@ -117,6 +124,9 @@ def compile_job(project: Project, directory: str | Path, seconds: Optional[float
             yield from group_first(track["id"])
 
     emitted = [t for t in group_first() if solo is None or t["id"] == solo]
+    # Pan law (plan section 3): "-3" is the spec's -3 dB at centre; "0+3" is Live's, 0 dB at centre
+    # and +3 dB hard-panned, which is the same curve with every track given the bus make-up.
+    centre_unity, missing = head.get("pan_law", "-3") == "0+3", 0
     index = {t["id"]: i for i, t in enumerate(emitted)}
     tracks = []
     for track in emitted:
@@ -127,7 +137,11 @@ def compile_job(project: Project, directory: str | Path, seconds: Optional[float
             out = {"type": clip["type"], "start": clip["start"], "length": clip["length"]}
             if clip["type"] == "audio":
                 file = Path(clip.get("file", ""))
-                out["file"] = str(file if file.is_absolute() else directory / file)
+                file = file if file.is_absolute() else directory / file
+                if not file.is_file():                     # an imported set may point at audio that is gone
+                    missing += 1
+                    continue
+                out["file"] = str(file)
                 out["offset"] = clip.get("offset", 0.0)
                 out["gain_db"] = clip.get("gain_db", 0.0)
             elif clip["type"] == "midi":
@@ -140,7 +154,7 @@ def compile_job(project: Project, directory: str | Path, seconds: Optional[float
         tracks.append({"kind": kind, "mute": muted(track),
                        # a bus carries signal that is already panned, so it gets the pan law's
                        # centre loss back and is transparent at unity
-                       "makeup_db": BUS_MAKEUP_DB if kind != "audio" and not prefader else 0.0,
+                       "makeup_db": BUS_MAKEUP_DB if (kind != "audio" or centre_unity) and not prefader else 0.0,
                        "volume_db": 0.0 if prefader else track.get("volume_db", 0.0),
                        "pan": 0.0 if prefader else track.get("pan", 0.0), "prefader": prefader,
                        "parent": index[parents[0]] if parents and solo is None else -1,
@@ -153,7 +167,7 @@ def compile_job(project: Project, directory: str | Path, seconds: Optional[float
             "master_chain": [] if solo is not None else _chain(children.get(("device", "project"), []), directory),
             "sample_rate": head.get("sample_rate", 48000), "tempo": head["tempo"],
             "seconds": seconds if seconds is not None else mix_seconds(project),
-            "project_tracks": tracks}
+            "missing_audio_clips": missing, "project_tracks": tracks}
 
 
 def analyze(audio, sr: int) -> dict:
@@ -199,6 +213,7 @@ def render_project(project: Project, directory: str | Path, out_wav: str | Path,
         sr = job["sample_rate"]
         audio = np.zeros((int(job["seconds"] * sr), 2))
     return {"ok": True, "output": str(out_wav) if out_wav.exists() else None, "silent": not out_wav.exists(),
+            "missing_audio_clips": job["missing_audio_clips"],
             "sample_rate": sr, "tracks": len(job["project_tracks"]), "analysis": analyze(audio, sr)}
 
 

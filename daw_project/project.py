@@ -13,7 +13,8 @@ Here every entity is one line with a stable ID, so a one-note edit is a one-line
 there is exactly one way to write a project, so load -> save is byte-identical.
 
 Entities (`kind`), each with a unique `id`; times are in beats:
-    project  tempo, time_sig, sample_rate, master_volume_db?      (exactly one, id "project")
+    project  tempo, time_sig, sample_rate, master_volume_db?, pan_law? "-3" (default: -3 dB
+             at centre) | "0+3" (Live's: 0 dB at centre)          (exactly one, id "project")
     track    name, order, volume_db, pan, mute, solo?, type? "group" | "return" (absent: a
              normal track), parent? (the group track it sits in)
     send     track, to (a return track), level_db                 (post-fader)

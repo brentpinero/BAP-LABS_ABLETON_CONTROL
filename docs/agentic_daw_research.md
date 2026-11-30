@@ -609,7 +609,28 @@ What Phase 0 changed in the spec, from measurement rather than assumption: the d
   - **Session:** a live engine that takes `load`, `play`, `stop`, `seek`, `position` on stdin. The MCP server owns one and starts it on the first `song.play()`. Measured on the virtual device: 1.8 s to start, 0.5 s to load a song, and playback advances 0.992 s per second of wall time; the same on the real CoreAudio device (1.48 s after 1.5 s).
   - **The playing song follows the document:** after a committed `execute`, the engine is given the new song and carries on from the same position (a reload of about 0.5 s, so audible as a gap).
   - **Not in the session yet:** offline renders (each render still starts its own process), recovery of a crashed helper, the shared device workgroup from the bridge benchmark, and incremental edits without a reload.
-- **Not yet built:** the 7 behaviours above, automation in the model, `.als` import, DAWproject export, stems for groups and returns, renders inside the live session, and restricting what sandboxed code can read (it can read any file the user can).
+- **`.als` import (2026-11-30), `daw_project/als_import.py`.** Gate: 20 of Brent's own sets import with tracks, clips, tempo and stock-mappable devices intact.
+  - **Survey:** the newest set from each of the 25 most recently used project folders (Live 12.4), each import checked against counts taken straight from the set's XML (track names, kinds and nesting; tempo; clip counts and start times; notes; devices). `python daw_project/als_import.py --survey list.txt out_dir`.
+
+    | | Result |
+    |---|---|
+    | Sets imported intact | **25 of 25** |
+    | Tracks / MIDI clips / audio clips / notes / sends | 1,084 / 2,005 / 6,258 / 11,715 / 97 |
+    | Third-party VST3 devices imported as playable devices with state | 340 |
+    | Devices kept as switched-off placeholders | 1,591 |
+    | Audio clips that play correctly as they are | 3,464 (55%) |
+    | Audio clips that need time-stretch (constant ratio) | 2,583 (41%) |
+    | Audio clips that need warp markers (varying ratio) | 164 (3%) |
+    | Audio clips transposed | 485 |
+    | Audio files no longer on disk | 450 |
+    | Automation envelopes not imported | 117 |
+
+  - **Gate status:** tracks, clips and tempo are intact for 25 of 25. "Stock-mappable devices" cannot be met yet: the placeholders are almost all Live's own devices (Max for Live 331, Compressor 313, EQ Eight 202, Saturator 159, Roar 120), which need Phase 4's stock devices to map onto. The other placeholders are VST2 and AU plugins and plugins not installed here.
+  - **Imported sets play:** a 26-track set rendered its first 30 s in 4.5 s (−17.2 LUFS). Of 14 imported plugin states sampled (Pro-L 2, Serum 2, Auto-Tune Pro, ValhallaRoom, Little AlterBoy, MSED), all 14 load and 13 move parameters off their defaults.
+  - **What the survey showed about the sets themselves:** 45% of audio clips depend on warping or transposition, so imported audio is only half right until the engine stretches (Phase 3). Loops are unrolled on import (looped MIDI into notes, looped audio into clips). No set in the sample has tempo changes or session-view clips.
+  - **Decision [I]: a project-level pan law.** `pan_law: "0+3"` is Live's law (0 dB at centre), which imports use so faders mean what they meant in Live; the default stays the spec's −3 dB.
+  - **Gotchas:** 5 of the first 25 sets picked were 0-byte cloud placeholders (never downloaded), which the importer now reports as such; a plugin's name in a set may lack the vendor ("Pro-L 2" is installed as "FabFilter Pro-L 2").
+- **Not yet built:** the 7 behaviours above, time-stretch and transposition for imported audio, automation in the model, DAWproject export, stems for groups and returns, renders inside the live session, and restricting what sandboxed code can read (it can read any file the user can).
 
 ### Phase 3: Musical model (3 months)
 

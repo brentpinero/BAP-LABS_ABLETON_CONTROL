@@ -27,7 +27,9 @@
 */
 #include "engine_host.h"
 
+#include <cmath>
 #include <deque>
+#include <memory>
 
 static void reply (const juce::var& v) { std::cout << "@@ " << juce::JSON::toString (v, true) << std::endl; }
 
@@ -180,9 +182,9 @@ struct Session
         {
             std::this_thread::sleep_until (next);
             next = std::max (next + period, Clock::now() - 10 * period);     // never try to catch up a long pause
-            if (! driving)
-                continue;
             const std::lock_guard<std::mutex> lock (blockLock);
+            if (! driving)                                 // tested under the lock: load() waits on it
+                continue;
             buffer.clear();
             midi.clear();
             hosted.processBlock (buffer, midi);
@@ -205,6 +207,8 @@ struct Session
 
     void seek (double beats)
     {
+        if (! std::isfinite (beats))
+            return;
         edit->getTransport().setPosition (edit->tempoSequence.toTime (te::BeatPosition::fromBeats (juce::jmax (0.0, beats))));
     }
 
@@ -278,20 +282,19 @@ static int session (const juce::var& job)
 {
     Session live (job);
 
-    // stdin on its own thread; commands run here, on the message thread, between pumps
-    std::mutex queueLock;
-    std::deque<std::string> lines;
-    std::atomic<bool> closed { false };
-    std::thread reader ([&]
+    // stdin on its own thread; commands run here, on the message thread, between pumps. The
+    // thread outlives this function (it blocks in getline), so it shares the queue by pointer.
+    struct Inbox { std::mutex lock; std::deque<std::string> lines; std::atomic<bool> closed { false }; };
+    const auto inbox = std::make_shared<Inbox>();
+    std::thread ([inbox]
     {
         for (std::string line; std::getline (std::cin, line);)
         {
-            const std::lock_guard<std::mutex> lock (queueLock);
-            lines.push_back (line);
+            const std::lock_guard<std::mutex> lock (inbox->lock);
+            inbox->lines.push_back (line);
         }
-        closed = true;                                     // the parent went away: stop playing
-    });
-    reader.detach();
+        inbox->closed = true;                              // the parent went away: stop playing
+    }).detach();
 
     auto* ready = new juce::DynamicObject();
     ready->setProperty ("ok", true);
@@ -303,14 +306,14 @@ static int session (const juce::var& job)
         juce::MessageManager::getInstance()->runDispatchLoopUntil (10);
         std::string line;
         {
-            const std::lock_guard<std::mutex> lock (queueLock);
-            if (lines.empty())
+            const std::lock_guard<std::mutex> lock (inbox->lock);
+            if (inbox->lines.empty())
             {
-                if (closed) return 0;
+                if (inbox->closed) return 0;
                 continue;
             }
-            line = lines.front();
-            lines.pop_front();
+            line = inbox->lines.front();
+            inbox->lines.pop_front();
         }
         const auto command = juce::JSON::parse (juce::String (line));
         if (command["cmd"].toString() == "quit")

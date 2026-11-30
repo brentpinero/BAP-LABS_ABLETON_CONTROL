@@ -368,8 +368,17 @@ result = [started, later, jumped, stopped]
 
 
 def test_playback_without_a_live_engine_says_where_to_find_one(tmp_path):
-    r = agent.execute(fixture_song(tmp_path), "song.play()", dry_run=True)
+    d = fixture_song(tmp_path)
+    r = agent.execute(d, "song.play()", dry_run=True)
     assert not r["ok"] and "MCP server" in r["error"]
+    # asking where the playhead is, or to stop, never starts an engine
+    transport = agent.Transport(d, device="none")
+    r = agent.execute(d, "result = [song.position(), song.stop()]", dry_run=True, transport=transport)
+    assert r["result"] == [agent.STOPPED, agent.STOPPED] and transport.engine is None
+    for bad in ('float("nan")', "-1", "1e9"):
+        r = agent.execute(d, f"song.seek({bad})", dry_run=True, transport=transport)
+        assert not r["ok"] and "not a position in beats" in r["error"], bad
+    assert transport.engine is None                                  # refused before anything was started
 
 
 # ---- groups, returns, sends, master --------------------------------------------------------

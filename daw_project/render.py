@@ -294,30 +294,53 @@ class EngineSession:
 
     def __init__(self, device: str = "coreaudio", sample_rate: int = 48000, block: int = 512,
                  work: Optional[str | Path] = None, timeout: float = 60.0):
+        import queue
         import tempfile
+        import threading
         self.timeout = timeout
         self.work = Path(work) if work else Path(tempfile.mkdtemp(prefix="daw_engine_"))
         self.work.mkdir(parents=True, exist_ok=True)
         job_path = self.work / "session.job.json"
         job_path.write_text(json.dumps({"helper": str(HELPER), "device": device, "sample_rate": sample_rate, "block": block}))
+        self.log = open(self.work / "session.log", "w")
         self.process = subprocess.Popen([str(ENGINE), "session", str(job_path)], stdin=subprocess.PIPE,
-                                        stdout=subprocess.PIPE, stderr=open(self.work / "session.log", "w"), text=True)
-        self._read()                                       # the engine says when it is ready
+                                        stdout=subprocess.PIPE, stderr=self.log, text=True)
+        # The engine logs on stdout between its answers, so one thread reads every line and
+        # keeps the answers; a command then waits on the queue with a single deadline.
+        self.answers: queue.Queue = queue.Queue()
+
+        def collect(stdout, answers):
+            for line in stdout:
+                if line.startswith(REPLY):
+                    answers.put(line[len(REPLY):])
+            answers.put(None)                              # the engine is gone
+
+        threading.Thread(target=collect, args=(self.process.stdout, self.answers), daemon=True).start()
+        try:
+            self._read()                                   # the engine says when it is ready
+        except ProjectError:
+            self.close()
+            raise
 
     def _read(self) -> dict:
-        import select
-        while True:
-            ready, _, _ = select.select([self.process.stdout], [], [], self.timeout)
-            line = self.process.stdout.readline() if ready else ""
-            if not line:
-                log = (self.work / "session.log").read_text()[-400:]
-                raise ProjectError(f"the engine session {'ended' if ready else 'did not answer'}: {log.strip()}")
-            if line.startswith(REPLY):
-                return json.loads(line[len(REPLY):])
+        import queue
+        try:
+            answer = self.answers.get(timeout=self.timeout)
+        except queue.Empty:
+            answer = ""
+        if not answer:
+            how = "ended" if answer is None else f"did not answer in {self.timeout} s"
+            self.close()
+            raise ProjectError(f"the engine session {how}: {(self.work / 'session.log').read_text()[-400:].strip()}")
+        return json.loads(answer)
 
     def _ask(self, command: dict) -> dict:
-        self.process.stdin.write(json.dumps(command) + "\n")
-        self.process.stdin.flush()
+        try:
+            self.process.stdin.write(json.dumps(command) + "\n")
+            self.process.stdin.flush()
+        except (OSError, ValueError):                      # the pipe is closed: the engine is gone
+            self.close()
+            raise ProjectError("the engine session has ended") from None
         answer = self._read()
         if not answer.get("ok"):
             raise ProjectError(f"engine: {answer.get('error', 'the command failed')}")
@@ -340,13 +363,24 @@ class EngineSession:
         return self._ask({"cmd": "position"})
 
     def close(self) -> None:
+        """Ends the engine (and with it its plugin helpers) and releases the pipes. Safe to repeat."""
         if self.process.poll() is None:
             try:
                 self.process.stdin.write(json.dumps({"cmd": "quit"}) + "\n")
                 self.process.stdin.flush()
                 self.process.wait(timeout=10)
-            except (OSError, subprocess.TimeoutExpired):
+            except (OSError, ValueError, subprocess.TimeoutExpired):
                 self.process.kill()
+                self.process.wait()
+        for stream in (self.process.stdin, self.process.stdout, self.log):
+            try:
+                stream.close()
+            except OSError:
+                pass
+
+    def __del__(self) -> None:
+        if hasattr(self, "process"):
+            self.close()
 
     def __enter__(self) -> "EngineSession":
         return self

@@ -17,6 +17,7 @@ import base64
 import hashlib
 import inspect
 import json
+import math
 import os
 import subprocess
 import sys
@@ -117,6 +118,16 @@ def _number(value) -> bool:
     return isinstance(value, (int, float)) and not isinstance(value, bool)
 
 
+STOPPED = {"beats": 0.0, "seconds": 0.0, "playing": False}      # the playhead when no engine is running
+
+
+def _beats(value) -> float:
+    """A playhead position a script asked for, checked before it reaches the engine."""
+    if not _number(value) or not math.isfinite(value) or not 0 <= value <= 1e6:
+        raise ProjectError(f"not a position in beats: {value!r}")
+    return float(value)
+
+
 def _check_bundle(plugin: dict) -> None:
     """The engine and its helpers run outside the sandbox, so a script may only have them load
     plugins from the system plugin folders, not a bundle from anywhere on disk."""
@@ -157,6 +168,7 @@ class Transport:
             for device in project.query("device"):
                 _check_bundle(device["plugin"])
             was = self.engine.position() if self.loaded else {"beats": 0.0, "playing": False}
+            self.loaded = None                             # a failed load leaves the engine with no song
             self.engine.load(project, self.directory)
             self.loaded = digest
             (self.engine.play if was["playing"] else self.engine.seek)(was["beats"])
@@ -175,26 +187,30 @@ class LocalHost:
         self.directory, self.dry_run, self.transport = Path(directory), dry_run, transport
         self.work = self.directory / "renders"
 
-    def _live(self, document: str, reload: bool) -> rd.EngineSession:
-        """The live engine; play and seek take the script's current song, stop and position
-        only need one to be loaded."""
+    def _live(self, document: str) -> rd.EngineSession:
+        """The live engine holding the script's current song (play and seek)."""
         if self.transport is None:
             raise ProjectError("no live engine here: real-time playback runs through the MCP server")
-        if reload or self.transport.loaded is None or self.transport.engine.process.poll() is not None:
-            return self.transport.sync(document)
-        return self.transport.engine
+        return self.transport.sync(document)
 
     def play(self, document: str, beats: Optional[float] = None) -> dict:
-        return self._live(document, True).play(beats)
+        beats = None if beats is None else _beats(beats)   # checked before any engine starts
+        return self._live(document).play(beats)
 
     def seek(self, document: str, beats: float) -> dict:
-        return self._live(document, True).seek(beats)
+        beats = _beats(beats)
+        return self._live(document).seek(beats)
 
-    def stop(self, document: str) -> dict:
-        return self._live(document, False).stop()
+    def stop(self) -> dict:
+        return self._playing().stop() if self._playing() else dict(STOPPED)
 
-    def position(self, document: str) -> dict:
-        return self._live(document, False).position()
+    def position(self) -> dict:
+        return self._playing().position() if self._playing() else dict(STOPPED)
+
+    def _playing(self) -> Optional[rd.EngineSession]:
+        """The live engine if it holds a song; stop and position never start one."""
+        t = self.transport
+        return t.engine if t is not None and t.loaded is not None and t.engine.process.poll() is None else None
 
     def render(self, document: str, stems: bool = False, seconds: Optional[float] = None) -> dict:
         project = Project.loads(document)
@@ -311,8 +327,8 @@ def execute(directory: str | Path, code: str, author: str = "agent", label: str 
         if transport is not None and transport.loaded is not None:
             try:
                 transport.sync(saved.dumps())              # what is playing follows what was saved
-            except ProjectError:
-                transport.close()                          # it will start again on the next play
+            except (ProjectError, OSError):                # the commit stands; the engine starts again on the next play
+                transport.close()
     return {"ok": True, "result": done["result"], "stdout": done["stdout"], "changed": len(diff),
             "diff": diff[:DIFF_LIMIT] + ([f"... {len(diff) - DIFF_LIMIT} more lines"] if len(diff) > DIFF_LIMIT else []),
             "committed": committed, "sandboxed": sandboxed}

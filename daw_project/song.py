@@ -378,7 +378,7 @@ class Song:
 
     def stop(self) -> dict:
         """Stop real-time playback; returns {beats, seconds, playing}."""
-        return self.host.stop(self.project.dumps())
+        return self.host.stop()
 
     def seek(self, beats: float) -> dict:
         """Move the playhead to `beats` (playing or stopped); returns {beats, seconds, playing}."""
@@ -386,7 +386,7 @@ class Song:
 
     def position(self) -> dict:
         """Where the playhead is: {beats, seconds, playing}."""
-        return self.host.position(self.project.dumps())
+        return self.host.position()
 
     # ---- history --------------------------------------------------------------------------
     def history(self, limit: int = 10) -> List[dict]:

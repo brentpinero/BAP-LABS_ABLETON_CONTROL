@@ -119,7 +119,7 @@ class Song:
         self._edit().set("project", tempo=float(bpm))
 
     def set(self, id: str, **fields: Any) -> None:
-        """Set fields on any record, e.g. set(track, volume_db=-6, pan=0.2, mute=True, solo=False, name="Bass"), set(clip, start=8, mute=True, gain_db=-3), set(device, enabled=False), set("project", master_volume_db=-1)."""
+        """Set fields on any record: set(track, volume_db=-6, pan=0.2, mute=True, solo=False, name="Bass"), set(clip, start=8, mute=True), set(audio_clip, gain_db=-3, pitch=-2, source_bpm=100), set(device, enabled=False), set("project", master_volume_db=-1)."""
         self._edit().set(id, **fields)
 
     def remove(self, id: str) -> None:

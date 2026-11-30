@@ -1,7 +1,7 @@
 From dc32d8c0ea170ac5b6ac194d7aa0dc5e10ba4f48 Mon Sep 17 00:00:00 2001
 From: Brent Pinero <brentapinero@gmail.com>
 Date: Sat, 21 Nov 2026 10:32:16 -0800
-Subject: [PATCH 2/2] Rendering: Fixed the wrong part of a block being written
+Subject: [PATCH 2/3] Rendering: Fixed the wrong part of a block being written
  when dropped latency is not a multiple of the block size
 
 ---

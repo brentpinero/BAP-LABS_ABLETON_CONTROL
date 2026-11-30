@@ -66,8 +66,8 @@ def test_migration_list_is_the_old_catalog_exactly():
     names = set(re.findall(r'"([a-z_]+)":\s*"', catalog)) - {"description"}
     assert names == set(migration.MIGRATION) and len(names) == 75
     c = migration.coverage()
-    assert (c["done"], c["by_design"], c["later"]) == (61, 7, 7)
-    assert sorted(len(tools) for tools in c["missing_features"].values()) == [1, 2, 4]   # windows, clip launch, warp
+    assert (c["done"], c["by_design"], c["later"]) == (62, 7, 6)
+    assert sorted(len(tools) for tools in c["missing_features"].values()) == [1, 2, 3]   # windows, clip launch, warp
     assert all(migration.MIGRATION[tool][0] == "done" for tool in migration.NEEDS_ENGINE)
 
 

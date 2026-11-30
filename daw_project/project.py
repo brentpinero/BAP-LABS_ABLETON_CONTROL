@@ -21,7 +21,9 @@ Entities (`kind`), each with a unique `id`; times are in beats:
     device   track (a track, or "project" for the master chain), order, plugin {format, bundle,
              class_name}, state "sha256:<hex>"? (its native preset), params {title or "#id":
              0..1}? (applied on top of the state), enabled?
-    clip     track, start, length, type "midi" | "audio", file?, offset?, gain_db?, mute?
+    clip     track, start, length, type "midi" | "audio", mute?; audio: file, offset? (seconds
+             into the file), gain_db?, pitch? (semitones), source_bpm? (the file's tempo: the clip
+             then follows the song's)
     note     clip, start, length, pitch, velocity
 Unknown fields are kept as they are, so newer files survive older code.
 

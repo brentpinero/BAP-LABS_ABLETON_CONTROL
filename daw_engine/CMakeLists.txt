@@ -23,7 +23,14 @@ juce_generate_juce_header(daw_engine)
 target_compile_features(daw_engine PRIVATE cxx_std_20)
 target_sources(daw_engine PRIVATE daw_engine.cpp)
 
+# Signalsmith Stretch (MIT, header-only) for time-stretch and transposition: clone
+# signalsmith-stretch and signalsmith-linear next to each other in THIRD_PARTY_DIR.
+set(THIRD_PARTY_DIR "$ENV{HOME}/Documents/third_party"
+    CACHE PATH "Directory holding signalsmith-stretch and signalsmith-linear")
+target_include_directories(daw_engine PRIVATE "${THIRD_PARTY_DIR}" "${THIRD_PARTY_DIR}/signalsmith-stretch/include")
+
 target_compile_definitions(daw_engine PRIVATE
+    TRACKTION_ENABLE_TIMESTRETCH_SIGNALSMITH=1
     JUCE_PLUGINHOST_AU=1
     JUCE_PLUGINHOST_VST3=1
     JUCE_MODAL_LOOPS_PERMITTED=1

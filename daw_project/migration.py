@@ -21,7 +21,7 @@ midi, audio = song.clips(bass)[0]["id"], song.clips(drums)[0]["id"]
 '''
 
 REALTIME = "clip launching (a session view of clip slots, Phase 3)"
-WARP = "warp, pitch and loop on audio clips (Phase 3)"
+WARP = "warp modes, warp markers and looping on audio clips (Phase 3)"
 UI = "there is no UI selection or layout: records are addressed by id"
 
 MIGRATION = {
@@ -76,7 +76,7 @@ MIGRATION = {
     # audio clip
     "get_audio_clip_properties": ("done", "result = song.get(audio)"),
     "set_clip_gain": ("done", "song.set(audio, gain_db=-4.0)"),
-    "set_clip_pitch": ("later", WARP),
+    "set_clip_pitch": ("done", "song.set(audio, pitch=-2)"),
     "set_clip_loop": ("later", WARP),
     "set_clip_warp_mode": ("later", WARP),
     "get_clip_warp_markers": ("later", WARP),

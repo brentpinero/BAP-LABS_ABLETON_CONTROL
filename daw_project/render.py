@@ -144,6 +144,7 @@ def compile_job(project: Project, directory: str | Path, seconds: Optional[float
                 out["file"] = str(file)
                 out["offset"] = clip.get("offset", 0.0)
                 out["gain_db"] = clip.get("gain_db", 0.0)
+                out.update({k: clip[k] for k in ("source_bpm", "pitch") if clip.get(k)})   # stretch, transpose
             elif clip["type"] == "midi":
                 out["notes"] = [[n["pitch"], n["start"], n["length"], n["velocity"]]
                                 for n in children.get(("note", clip["id"]), [])]

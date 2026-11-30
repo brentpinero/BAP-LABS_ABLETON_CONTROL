@@ -587,10 +587,11 @@ What Phase 0 changed in the spec, from measurement rather than assumption: the d
     |---|---|---|---|
     | 2026-11-29, first cut | 40 | 7 | 28 |
     | 2026-11-29, mixing structure and clip tools | 57 | 7 | 11 |
-    | 2026-11-29, real-time transport | **61** | 7 | **7** |
+    | 2026-11-29, real-time transport | 61 | 7 | 7 |
+    | 2026-11-30, transposing audio clips | **62** | 7 | **6** |
 
-    The 7 left: warp, pitch and loop on audio clips (4, Phase 3), clip launching (2, needs a session view, Phase 3), plugin windows (1, Phase 6).
-  - **Gate status:** tool count (2 of ≤ 5) and description size (about 396 tokens for 40 methods) pass; behaviour coverage is 68 of 75, and every remaining tool belongs to a later phase.
+    The 6 left: warp modes, warp markers and looping on audio clips (3, Phase 3), clip launching (2, needs a session view, Phase 3), plugin windows (1, Phase 6).
+  - **Gate status:** tool count (2 of ≤ 5) and description size (about 400 tokens for 40 methods) pass; behaviour coverage is 69 of 75, and every remaining tool belongs to a later phase.
 - **Mixing structure (2026-11-29), measured against flat equivalents (`test_render.py`):** group tracks, return tracks with sends, and devices on the master.
 
   | Check | Null (dBFS) |
@@ -627,10 +628,21 @@ What Phase 0 changed in the spec, from measurement rather than assumption: the d
 
   - **Gate status:** tracks, clips and tempo are intact for 25 of 25. "Stock-mappable devices" cannot be met yet: the placeholders are almost all Live's own devices (Max for Live 331, Compressor 313, EQ Eight 202, Saturator 159, Roar 120), which need Phase 4's stock devices to map onto. The other placeholders are VST2 and AU plugins and plugins not installed here.
   - **Imported sets play:** a 26-track set rendered its first 30 s in 4.5 s (−17.2 LUFS). Of 14 imported plugin states sampled (Pro-L 2, Serum 2, Auto-Tune Pro, ValhallaRoom, Little AlterBoy, MSED), all 14 load and 13 move parameters off their defaults.
-  - **What the survey showed about the sets themselves:** 45% of audio clips depend on warping or transposition, so imported audio is only half right until the engine stretches (Phase 3). Loops are unrolled on import (looped MIDI into notes, looped audio into clips). No set in the sample has tempo changes or session-view clips.
+  - **What the survey showed about the sets themselves:** 45% of audio clips depend on warping or transposition (see time-stretch below, built the same day for the constant-ratio 41%). Loops are unrolled on import (looped MIDI into notes, looped audio into clips). No set in the sample has tempo changes or session-view clips.
   - **Decision [I]: a project-level pan law.** `pan_law: "0+3"` is Live's law (0 dB at centre), which imports use so faders mean what they meant in Live; the default stays the spec's −3 dB.
   - **Gotchas:** 5 of the first 25 sets picked were 0-byte cloud placeholders (never downloaded), which the importer now reports as such; a plugin's name in a set may lack the vendor ("Pro-L 2" is installed as "FabFilter Pro-L 2").
-- **Not yet built:** the 7 behaviours above, time-stretch and transposition for imported audio, automation in the model, DAWproject export, stems for groups and returns, renders inside the live session, and restricting what sandboxed code can read (it can read any file the user can).
+- **Time-stretch and transposition (2026-11-30), needed by 41% of the imported audio clips.** An audio clip's `source_bpm` (the file's tempo) makes it follow the song's tempo, and `pitch` transposes it in semitones, both through Signalsmith Stretch in the engine. Measured with pitched bursts on every beat (`test_render.py`):
+
+    | Check | Upstream Tracktion | Fork (patch 0003) |
+    |---|---|---|
+    | Drift of a stretched clip, file 1.3% off the song's tempo | +55.7 ms per minute | **0.0 ms per minute** |
+    | Start offset of a stretched clip at 1.2× / 1.013× / 0.8× | +15.8 / +1.2 / −25.5 ms | **0.0 / 0.0 / −0.2 ms** |
+    | Transposition by +12 / −2 / +7 semitones | | +1.1 / +3.4 / −0.2 cents, same length and level |
+    | An unstretched clip against its file | | −147 dBFS (untouched) |
+
+  - **Two upstream bugs, one patch:** the reader fed the stretcher a rounded number of input frames per block, which changes the ratio (the drift), and it primed the stretcher at speed 1 before the clip's speed was known, so the content lagged by the output latency times the change in speed (the offset).
+  - **Not measured yet:** the sound quality of the stretch itself (transients, artefacts), which is Phase 3's gate. Varying-ratio clips (`warp_markers`, 3% of the imported clips) still play at file speed.
+- **Not yet built:** the 6 behaviours above, warp markers, automation in the model, DAWproject export, stems for groups and returns, renders inside the live session, and restricting what sandboxed code can read (it can read any file the user can).
 
 ### Phase 3: Musical model (3 months)
 

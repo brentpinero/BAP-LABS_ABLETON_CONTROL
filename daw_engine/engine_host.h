@@ -539,7 +539,7 @@ static bool addBridgedChain (te::Edit& edit, te::PluginList& list, const juce::v
 //     "volume_db", "makeup_db"?, "pan", "mute", "prefader"?, "sends": [{"to": index of a return, "level_db"}],
 //     "chain": [{"bundle", "class_name"?, "preset"?, "params"?}],
 //     "clips": [{"type": "midi", "start", "length", "notes": [[pitch, start, length, velocity]]}
-//               | {"type": "audio", "start", "length", "offset", "file", "gain_db"?}]}]
+//               | {"type": "audio", "start", "length", "offset", "file", "gain_db"?, "source_bpm"?, "pitch"?}]}]
 // plus `masterChain`, the devices on the master. Times are beats; note starts are relative to
 // their clip. A whole device chain runs as ONE bridged plugin (one helper).
 //   group    a submix: its tracks sum into it, then its chain, fader and pan apply
@@ -588,14 +588,26 @@ static bool buildProjectTracks (te::Edit& edit, const juce::Array<juce::var>& sp
                 if (c["type"].toString() == "audio")
                 {
                     const juce::File file (c["file"].toString());
+                    // "offset" is seconds into the file. Tracktion counts a clip's offset in song
+                    // time, which for a stretched clip runs at song tempo / file tempo of the file's.
+                    const double fileBpm = c.getProperty ("source_bpm", 0.0);
+                    const double songBpm = edit.tempoSequence.getTempo (0)->getBpm();
+                    const double offset = (double) c.getProperty ("offset", 0.0) * (fileBpm > 0.0 ? fileBpm / songBpm : 1.0);
                     auto clip = audio->insertWaveClip (file.getFileNameWithoutExtension(), file,
-                                                       { range, te::TimeDuration::fromSeconds ((double) c.getProperty ("offset", 0.0)) }, false);
+                                                       { range, te::TimeDuration::fromSeconds (offset) }, false);
                     if (clip == nullptr)
                         return std::cerr << "could not insert audio clip " << file.getFullPathName() << "\n", false;
                     clip->setAutoPitch (false);
-                    clip->setAutoTempo (false);
-                    clip->setTimeStretchMode (te::TimeStretcher::disabled);
                     clip->setUsesProxy (false);
+                    // "source_bpm": the file's own tempo; the clip then follows the song's tempo
+                    // (time-stretch). "pitch": transposition in semitones. Neither: the file as it is.
+                    const double sourceBpm = fileBpm, pitch = c.getProperty ("pitch", 0.0);
+                    clip->setTimeStretchMode (sourceBpm > 0.0 || pitch != 0.0 ? te::TimeStretcher::signalsmithDefault
+                                                                              : te::TimeStretcher::disabled);
+                    if (sourceBpm > 0.0)
+                        clip->getLoopInfo().setBpm (sourceBpm, te::AudioFile (edit.engine, file).getInfo());
+                    clip->setAutoTempo (sourceBpm > 0.0);
+                    clip->setPitchChange ((float) pitch);
                     clip->setResamplingQuality (te::ResamplingQuality::sincBest);
                     clip->setGainDB ((float) (double) c.getProperty ("gain_db", 0.0));
                 }

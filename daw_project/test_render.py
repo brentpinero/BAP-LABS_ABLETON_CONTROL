@@ -202,3 +202,82 @@ def test_master_devices_and_master_volume_apply_to_the_mix(tmp_path):
     assert null_dbfs(on_master, dry) > -40
     master_down = rendered(tmp_path, "master_down", lambda p: one_track(p) or p.set("project", master_volume_db=-6.0))
     assert null_dbfs(master_down, rendered(tmp_path, "track_down", lambda p: one_track(p, volume_db=-6.0))) < -120
+
+
+# ---- time-stretch and transposition, measured ----------------------------------------------
+def burst_file(path: Path, bpm: float, beats: int) -> Path:
+    """A 60 ms tone burst on every beat at `bpm`; burst k is at 300 + 100 k Hz, so each is recognisable."""
+    x = np.zeros(int(48000 * 60 / bpm * beats) + 48000)
+    t = np.arange(int(0.06 * 48000)) / 48000
+    for k in range(beats):
+        i = int(round(k * 60 / bpm * 48000))
+        x[i:i + len(t)] += 0.5 * np.sin(2 * np.pi * (300 + 100 * (k % 8)) * t) * np.hanning(len(t))
+    sf.write(path, np.stack([x, x], axis=1).astype(np.float32), 48000, subtype="FLOAT")
+    return path
+
+
+def burst_centres(x: np.ndarray) -> list:
+    """(centre in seconds, frequency in Hz) of each burst. A centre is not biased by smeared attacks."""
+    env = np.convolve(x * x, np.ones(240) / 240, mode="same")
+    above = np.concatenate([[False], env > env.max() / 10, [False]])
+    starts, ends = np.nonzero(above[1:] & ~above[:-1])[0], np.nonzero(~above[1:] & above[:-1])[0]
+    found = []
+    for s, e in zip(starts, ends):
+        if e - s > 480:
+            centre = (s + np.sum(env[s:e] * np.arange(e - s)) / np.sum(env[s:e])) / 48000
+            spectrum = np.abs(np.fft.rfft(x[s:e] * np.hanning(e - s), 1 << 16))
+            found.append((float(centre), float(np.argmax(spectrum) * 48000 / (1 << 16))))
+    return found
+
+
+def one_clip(directory: Path, name: str, tempo: float, seconds: float, **clip) -> np.ndarray:
+    p = Project.new(tempo=tempo, sample_rate=48000)
+    with p.transaction("test", name):
+        p.set("project", pan_law="0+3")
+        p.add("clip", track=p.add("track", name="t"), type="audio", **clip)
+    r = rd.render_project(p, directory, directory / "out" / f"{name}.wav", seconds=seconds)
+    assert r["ok"] and not r["silent"], r
+    return sf.read(r["output"], dtype="float64")[0][:, 0]
+
+
+@needs_engine
+@pytest.mark.parametrize("file_bpm", [100.0, 118.5, 150.0])
+def test_a_stretched_clip_lands_on_the_songs_beats(tmp_path, file_bpm):
+    burst_file(tmp_path / "bursts.wav", file_bpm, 8)
+    x = one_clip(tmp_path, "stretched", 120.0, 4.5, file="bursts.wav", start=0, length=8, source_bpm=file_bpm)
+    found = burst_centres(x)
+    assert len(found) == 8
+    for k, (centre, hz) in enumerate(found):                # a burst is 60 ms in the file: its centre moves with the speed
+        assert abs(centre - (k * 0.5 + 0.03 * file_bpm / 120)) < 0.002, (k, centre)
+        assert abs(hz - (300 + 100 * k)) < 3                # stretched, not repitched
+
+
+@needs_engine
+def test_a_stretched_clip_starts_at_its_offset_into_the_file(tmp_path):
+    burst_file(tmp_path / "bursts.wav", 100.0, 8)
+    # placed at beat 2 of the song, starting 0.6 s into the file: the file's beat 1 (400 Hz)
+    x = one_clip(tmp_path, "offset", 120.0, 3.0, file="bursts.wav", start=2, length=4, source_bpm=100.0, offset=0.6)
+    centre, hz = burst_centres(x)[0]
+    assert abs(centre - 1.025) < 0.002 and abs(hz - 400) < 3
+
+
+@needs_engine
+def test_stretched_audio_does_not_drift(tmp_path):
+    burst_file(tmp_path / "long.wav", 118.5, 79)            # 40 s of a file 1.3% off the song's tempo
+    x = one_clip(tmp_path, "long", 120.0, 39.0, file="long.wav", start=0, length=79, source_bpm=118.5)
+    centres = [c for c, _ in burst_centres(x)]
+    errors = [c - (round((c - 0.03) / 0.5) * 0.5 + 0.03 * 118.5 / 120) for c in centres]
+    assert len(centres) > 70 and max(abs(e) for e in errors) < 0.002       # upstream: +56 ms per minute
+
+
+@needs_engine
+@pytest.mark.parametrize("semitones", [12, -2, 7])
+def test_a_transposed_clip_keeps_its_length(tmp_path, semitones):
+    t = np.arange(48000 * 3) / 48000
+    tone = 0.3 * np.sin(2 * np.pi * 440 * t)
+    sf.write(tmp_path / "a440.wav", np.stack([tone, tone], axis=1).astype(np.float32), 48000, subtype="FLOAT")
+    x = one_clip(tmp_path, "pitched", 120.0, 3.0, file="a440.wav", start=0, length=6, pitch=semitones)
+    middle = x[24000:72000] * np.hanning(48000)
+    hz = float(np.argmax(np.abs(np.fft.rfft(middle, 1 << 18))) * 48000 / (1 << 18))
+    assert abs(1200 * np.log2(hz / (440 * 2 ** (semitones / 12)))) < 5         # cents
+    assert abs(20 * np.log10(np.abs(x[24000:96000]).max() / 0.3)) < 0.5        # same level, same length

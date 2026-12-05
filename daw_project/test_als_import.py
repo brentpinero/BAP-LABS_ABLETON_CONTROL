@@ -13,6 +13,7 @@ import als_import  # noqa: E402
 import render as rd  # noqa: E402
 from project import Project, ProjectError, get_blob  # noqa: E402
 
+PAST = -63072000              # where Live puts an envelope's value before the song
 FAKE_BUNDLE = "/Library/Audio/Plug-Ins/VST3/Test Vendor Squash.vst3"
 
 
@@ -20,21 +21,32 @@ def v(tag: str, value) -> str:
     return f'<{tag} Value="{value}"/>'
 
 
-def mixer(volume=1.0, pan=0.0, on="true", sends=(), tempo=None) -> str:
-    holders = "".join(f'<TrackSendHolder Id="{i}"><Send>{v("Manual", level)}</Send></TrackSendHolder>' for i, level in enumerate(sends))
+def mixer(volume=1.0, pan=0.0, on="true", sends=(), tempo=None, targets=0) -> str:
+    """Automation targets are numbered from `targets`: volume +1, pan +2, send i +10+i."""
+    holders = "".join(f'<TrackSendHolder Id="{i}"><Send>{v("Manual", level)}<AutomationTarget Id="{targets + 10 + i}"/></Send>'
+                      '</TrackSendHolder>' for i, level in enumerate(sends))
     extra = (f'<Tempo>{v("Manual", tempo)}<AutomationTarget Id="8"/></Tempo><TimeSignature>{v("Manual", 200)}</TimeSignature>'
              if tempo else "")
-    return (f'<Mixer><Sends>{holders}</Sends><Speaker>{v("Manual", on)}</Speaker><Pan>{v("Manual", pan)}</Pan>'
-            f'<Volume>{v("Manual", volume)}</Volume>{extra}</Mixer>')
+    return (f'<Mixer><Sends>{holders}</Sends><Speaker>{v("Manual", on)}</Speaker>'
+            f'<Pan>{v("Manual", pan)}<AutomationTarget Id="{targets + 2}"/></Pan>'
+            f'<Volume>{v("Manual", volume)}<AutomationTarget Id="{targets + 1}"/></Volume>{extra}</Mixer>')
+
+
+def envelope(pointee: int, events) -> str:
+    """One automation envelope; Live writes the value before the song as an event far in the past."""
+    floats = "".join(f'<FloatEvent Id="{i}" Time="{time}" Value="{value}"/>' for i, (time, value) in enumerate(events))
+    return (f'<AutomationEnvelope Id="0"><EnvelopeTarget>{v("PointeeId", pointee)}</EnvelopeTarget>'
+            f'<Automation><Events>{floats}</Events></Automation></AutomationEnvelope>')
 
 
 def loop(on, start, end, relative=0.0) -> str:
     return f'<Loop>{v("LoopStart", start)}{v("LoopEnd", end)}{v("StartRelative", relative)}{v("LoopOn", on)}</Loop>'
 
 
-def track(tag, tid, name, group=-1, clips="", devices="", sequencer="ClipTimeable", **mix) -> str:
+def track(tag, tid, name, group=-1, clips="", devices="", sequencer="ClipTimeable", envelopes="", **mix) -> str:
     return (f'<{tag} Id="{tid}"><Name>{v("EffectiveName", name)}</Name>{v("TrackGroupId", group)}'
-            f'<AutomationEnvelopes><Envelopes/></AutomationEnvelopes><DeviceChain>{mixer(**mix)}'
+            f'<AutomationEnvelopes><Envelopes>{envelopes}</Envelopes></AutomationEnvelopes>'
+            f'<DeviceChain>{mixer(targets=tid * 100, **mix)}'
             f'<MainSequencer><{sequencer}><ArrangerAutomation><Events>{clips}</Events></ArrangerAutomation></{sequencer}>'
             f'<ClipSlotList/></MainSequencer><DeviceChain><Devices>{devices}</Devices></DeviceChain></DeviceChain></{tag}>')
 
@@ -58,7 +70,9 @@ def vst3(name, state_hex, on="true") -> str:
     fields = "".join(v(f"Fields.{i}", n) for i, n in enumerate((1447909480, -1, 0, 255)))
     return (f'<PluginDevice Id="0"><On>{v("Manual", on)}</On><PluginDesc><Vst3PluginInfo Id="0">{v("Name", name)}'
             f'<Uid>{fields}</Uid><Preset><Vst3Preset Id="0"><ProcessorState>{state_hex}</ProcessorState>'
-            '<ControllerState>0A\n\t0B</ControllerState></Vst3Preset></Preset></Vst3PluginInfo></PluginDesc></PluginDevice>')
+            '<ControllerState>0A\n\t0B</ControllerState></Vst3Preset></Preset></Vst3PluginInfo></PluginDesc>'
+            f'<ParameterList><PluginFloatParameter Id="0">{v("ParameterId", 7)}<ParameterValue>{v("Manual", 0.2)}'
+            '<AutomationTarget Id="900"/></ParameterValue></PluginFloatParameter></ParameterList></PluginDevice>')
 
 
 def stock(tag, on="true") -> str:
@@ -73,11 +87,17 @@ def write_set(path: Path, audio_file: Path) -> Path:
     clips = (audio_clip(0, 0, 8, audio_file, "false", loop("false", 0.5, 4.25), volume=0.5)
              + audio_clip(1, 16, 24, "/nowhere/gone.wav", "true", loop("true", 2, 6), markers=((0, 0.0), (4, 2.0)), pitch=-2))
     tracks = (track("GroupTrack", 10, "Drums", volume=0.5, sequencer="Sample")
-              + track("MidiTrack", 11, "Kick", group=10, clips=MIDI_CLIP, devices=rack + stock("Eq8", "false"), on="false")
+              + track("MidiTrack", 11, "Kick", group=10, clips=MIDI_CLIP, devices=rack + stock("Eq8", "false"), on="false",
+                      sends=(0.0003162,),                    # off, but automated below: it becomes a send
+                      envelopes=envelope(1110, [(PAST, 0.0003162), (2, 1.0)])
+                      + envelope(900, [(PAST, 0.2), (1, 0.2), (1, 0.9)])        # the plugin's parameter 7: a step
+                      + envelope(555, [(PAST, 0.5), (3, 0.1)]))                 # a Live device's control: not imported
               + track("AudioTrack", 12, "Vox", clips=clips, sequencer="Sample", sends=(0.5,), pan=-0.25,
-                      devices=vst3("Not Installed", "00"))
+                      devices=vst3("Not Installed", "00"),
+                      envelopes=envelope(1201, [(PAST, 1.0), (0, 0.5), (4, 1.0)]) + envelope(1202, [(PAST, -0.25), (8, 0.5)]))
               + track("ReturnTrack", 13, "Verb", sends=(0.0003162,), sequencer="Sample"))
-    master = track("MainTrack", 0, "Main", devices=stock("Limiter"), sequencer="Sample", volume=0.7079457844, tempo=128)
+    master = track("MainTrack", 0, "Main", devices=stock("Limiter"), sequencer="Sample", volume=0.7079457844, tempo=128,
+                   envelopes=envelope(8, [(PAST, 128)]) + envelope(1, [(PAST, 0.7079457844), (16, 0.2238721139)]))
     xml = (f'<?xml version="1.0" encoding="UTF-8"?><Ableton Creator="Ableton Live 12.0"><LiveSet><Tracks>{tracks}</Tracks>'
            f'{master}</LiveSet></Ableton>')
     path.write_bytes(gzip.compress(xml.encode()))
@@ -102,8 +122,9 @@ def test_structure_tempo_mixer_groups_and_sends_come_across(imported):
     assert [(t["name"], t.get("type"), t.get("parent")) for t in p.query("track")] == [
         ("Drums", "group", None), ("Kick", None, "t10"), ("Vox", None, None), ("Verb", "return", None)]
     assert (p.get("t10")["volume_db"], p.get("t11")["mute"], p.get("t12")["pan"]) == (-6.0206, True, -0.25)
-    assert [(s["track"], s["to"], s["level_db"]) for s in p.query("send")] == [("t12", "t13", -6.0206)]   # an off send is no send
-    assert report["tracks"] == {"group": 1, "midi": 1, "audio": 1, "return": 1} and report["sends"] == 1
+    # an off send is no send, unless it is automated (the Kick's); the return's own send is never one
+    assert [(s["track"], s["to"], s["level_db"]) for s in p.query("send")] == [("t11", "t13", -70.0), ("t12", "t13", -6.0206)]
+    assert report["tracks"] == {"group": 1, "midi": 1, "audio": 1, "return": 1} and report["sends"] == 2
     assert als_import.check(source, directory) == {"intact": True, "problems": []}
 
 
@@ -149,6 +170,27 @@ def test_plugins_become_devices_with_state_and_the_rest_placeholders(imported):
     assert report["placeholders"] == {"Compressor2": 1, "Eq8": 1, "Not Installed": 1, "Limiter": 1}
 
 
+def test_automation_comes_across_as_points(imported):
+    _, directory, report, _ = imported
+    p = Project.load(directory)
+
+    def curve(target, param):
+        return [(point["time"], point["value"]) for point in p.query("point", target=target, param=param)]
+
+    assert curve("t12", "volume_db") == [(0.0, -6.0206), (4.0, 0.0)]          # the event at 0 replaces the one before the song
+    assert curve("t12", "pan") == [(0.0, -0.25), (8.0, 0.5)]
+    assert curve("s11_0", "level_db") == [(0.0, -70.0), (2.0, 0.0)]
+    assert curve("project", "master_volume_db") == [(0.0, -3.0), (16.0, -13.0)]
+    assert curve("d11_1", "#7") == [(0.0, 0.2), (1.0, 0.2), (1.0, 0.9)]       # a step keeps its order
+    # the tempo envelope every set has is not automation; the Live device's envelope is counted as left behind
+    assert (report["automation_envelopes"], report["not_imported"]["automation_envelopes"]) == (5, 1)
+    job = rd.compile_job(p, directory)
+    kick, vox = job["project_tracks"][1], job["project_tracks"][2]
+    assert kick["chain"][0]["automation"] == {"#7": [[0.0, 0.2], [1.0, 0.2], [1.0, 0.9]]}
+    assert vox["automation"]["pan"] == [[0.0, -0.25], [8.0, 0.5]] and len(vox["automation"]["volume_db"]) == 8   # 1 dB steps
+    assert kick["sends"][0]["automation"][-1] == [2.0, 0.0] and job["master_volume_automation"][-1] == [16.0, -13.0]
+
+
 def test_the_imported_project_compiles_without_what_cannot_play(imported):
     _, directory, _, audio = imported
     job = rd.compile_job(Project.load(directory), directory)
@@ -156,6 +198,7 @@ def test_the_imported_project_compiles_without_what_cannot_play(imported):
     assert [slot["bundle"] for slot in kick["chain"]] == [FAKE_BUNDLE] and vox["chain"] == [] and job["master_chain"] == []
     assert [c["file"] for c in vox["clips"]] == [str(audio)] and job["missing_audio_clips"] == 2
     assert (kick["parent"], vox["sends"], verb["kind"]) == (0, [{"to": 3, "level_db": -6.0206}], "return")
+    assert kick["sends"][0]["level_db"] == -70.0
     assert all(round(t["makeup_db"], 2) == 3.01 for t in job["project_tracks"])     # Live's pan law: unity at centre
 
 

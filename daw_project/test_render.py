@@ -281,3 +281,92 @@ def test_a_transposed_clip_keeps_its_length(tmp_path, semitones):
     hz = float(np.argmax(np.abs(np.fft.rfft(middle, 1 << 18))) * 48000 / (1 << 18))
     assert abs(1200 * np.log2(hz / (440 * 2 ** (semitones / 12)))) < 5         # cents
     assert abs(20 * np.log10(np.abs(x[24000:96000]).max() / 0.3)) < 0.5        # same level, same length
+
+
+# ---- automation, measured -------------------------------------------------------------------
+def tone_level_db(x: np.ndarray, at_s: float, reference: float = 0.25) -> float:
+    """Level of a steady tone around `at_s` (a 20 ms window), in dB relative to the source tone."""
+    i = int(at_s * 48000)
+    return float(20 * np.log10(np.sqrt(2 * np.mean(x[i - 480:i + 480] ** 2)) / reference + 1e-12))
+
+
+def automated(directory: Path, name: str, build, source: np.ndarray) -> np.ndarray:
+    """A 6 s render at 120 BPM of one track ("a") playing `source`, with whatever `build` adds."""
+    if not (directory / "source.wav").exists():
+        sf.write(directory / "source.wav", np.stack([source, source], axis=1).astype(np.float32), 48000, subtype="FLOAT")
+    p = Project.new(tempo=120, sample_rate=48000)
+    with p.transaction("test", name):
+        p.set("project", pan_law="0+3")
+        p.add("clip", track=p.add("track", id="a", name="a"), type="audio", file="source.wav", start=0, length=12)
+        build(p)
+    r = rd.render_project(p, directory, directory / "out" / f"{name}.wav", seconds=6.0)
+    assert r["ok"] and not r["silent"], r
+    return sf.read(r["output"], dtype="float64")[0]
+
+
+def points(p: Project, target: str, param: str, curve) -> None:
+    for beat, value in curve:
+        p.add("point", target=target, param=param, time=float(beat), value=float(value))
+
+
+TONE = 0.25 * np.sin(2 * np.pi * 1000 * np.arange(48000 * 6) / 48000)
+RAMP = [(0, -40), (4, 0), (8, 0), (12, -20)]              # beats, dB: up, hold, down
+ON_RAMPS = [0.5, 1.0, 1.5, 2.5, 3.5, 4.5, 5.0, 5.5]       # seconds, away from the corners
+
+
+@needs_engine
+@pytest.mark.parametrize("target", ["track", "group", "master"])
+def test_a_fader_follows_its_automation_in_straight_lines_of_db(tmp_path, target):
+    def build(p):
+        if target == "group":
+            p.add("track", id="g", name="G", type="group", order=-1.0)
+            p.set("a", parent="g")
+        owner, param = {"track": ("a", "volume_db"), "group": ("g", "volume_db"), "master": ("project", "master_volume_db")}[target]
+        points(p, owner, param, RAMP)
+
+    x = automated(tmp_path, target, build, TONE)[:, 0]
+    for s in ON_RAMPS:                                     # upstream trails a ramp by 15 ms: 0.3 dB here
+        assert abs(tone_level_db(x, s) - np.interp(2 * s, *zip(*RAMP))) < 0.03, s
+
+
+@needs_engine
+def test_pan_automation_follows_the_pan_law(tmp_path):
+    x = automated(tmp_path, "pan", lambda p: points(p, "a", "pan", [(0, -1.0), (12, 1.0)]), TONE)
+    for s in ON_RAMPS:
+        angle = (np.interp(2 * s, [0, 12], [-1, 1]) + 1) * np.pi / 4
+        assert abs(tone_level_db(x[:, 0], s) - 20 * np.log10(np.cos(angle) * np.sqrt(2))) < 0.03
+        assert abs(tone_level_db(x[:, 1], s) - 20 * np.log10(np.sin(angle) * np.sqrt(2))) < 0.03
+
+
+@needs_engine
+def test_send_automation_feeds_the_return_at_the_automated_level(tmp_path):
+    def build(p):
+        p.add("track", id="r", name="R", type="return")
+        p.add("send", id="s", track="a", to="r", level_db=-60.0)
+        points(p, "s", "level_db", [(0, -60), (8, 0)])
+
+    x = automated(tmp_path, "send", build, TONE)[:, 0]
+    for s in ON_RAMPS:                                     # dry plus the return: 1 + the send's gain
+        send_db = np.interp(2 * s, [0, 8], [-60, 0])
+        assert abs(tone_level_db(x, s) - 20 * np.log10(1 + 10 ** (send_db / 20))) < 0.1
+
+
+@needs_engine
+def test_a_plugin_parameter_changes_where_its_automation_says(tmp_path):
+    rng = np.random.default_rng(3)
+    noise = 0.1 * rng.standard_normal(48000 * 6)
+
+    def delay(mix, curve=()):
+        def build(p):
+            p.add("device", id="d", track="a", plugin=DELAY, params={"Mix": mix, "Feedback": 0.3})
+            points(p, "d", "Mix", curve)
+        return build
+
+    dry, wet = (automated(tmp_path, f"mix{m}", delay(float(m)), noise)[:, 0] for m in (0, 1))
+    stepped = automated(tmp_path, "step", delay(0.0, [(0, 0.0), (6, 0.0), (6.001, 1.0)]), noise)[:, 0]   # at 3.0005 s
+    step = int(3.0005 * 48000)
+    begins = int(np.argmax(stepped != dry))
+    still_moving = np.nonzero(np.abs(stepped - wet) > 1e-7)[0]
+    assert 0 <= begins - step <= 64                        # within one 64-sample step of the automation
+    assert still_moving[-1] - step < 256                   # and it is the static Mix=1 render soon after
+    assert np.abs(wet - dry).max() > 0.01                  # (the two do differ)

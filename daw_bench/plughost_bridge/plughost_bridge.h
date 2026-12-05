@@ -20,6 +20,10 @@ typedef struct ph_rt ph_rt;
 // A MIDI 1.0 channel message at a sample offset inside the block.
 typedef struct { uint32_t offset; uint8_t status, data1, data2, _pad; } ph_midi;
 
+// One parameter change inside a block (automation): `value`, normalized 0..1, for parameter
+// `id` of the plugin in chain slot `slot`, from sample `offset`.
+typedef struct { uint32_t slot; uint32_t offset; uint64_t id; double value; } ph_param;
+
 // Transport for one block; tempo <= 0 sends none.
 typedef struct { double tempo; int64_t sample_position; int32_t playing; } ph_transport;
 
@@ -36,8 +40,10 @@ const char* ph_last_error (const ph_bridge*);
 int ph_info_json (ph_bridge*, char* out, size_t out_len);
 
 // One block through the chain, blocking on the helper (offline rendering; not realtime safe).
+// `automation`: up to 1024 parameter changes for this block (more are dropped), or NULL.
 int ph_process (ph_bridge*, const float* const* inputs, float* const* outputs, uint32_t frames,
-                const ph_midi* events, uint32_t num_events, ph_transport transport);
+                const ph_midi* events, uint32_t num_events, ph_transport transport,
+                const ph_param* automation, uint32_t num_automation);
 
 // Realtime: create the endpoint (quantum <= prepared block size; latency_quanta 1..3), start it
 // (total latency in frames written to *latency_out), stop it.
@@ -47,7 +53,8 @@ int ph_rt_stop (ph_bridge*);
 void ph_rt_close (ph_rt*);
 // Returns 0 = processed, 1 = fallback played (priming, missed, resync, stopped), -1 = error.
 int ph_rt_process (ph_rt*, const float* const* inputs, float* const* outputs, uint32_t frames,
-                   const ph_midi* events, uint32_t num_events, ph_transport transport);
+                   const ph_midi* events, uint32_t num_events, ph_transport transport,
+                   const ph_param* automation, uint32_t num_automation);
 // {"running","callbacks","processed","missed","late","failures","stalled_ms","helper_exited","resync"}
 int ph_rt_status_json (ph_bridge*, char* out, size_t out_len);
 // Keeps a state snapshot (call while healthy); recovers the realtime chain from it in a new

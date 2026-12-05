@@ -38,6 +38,7 @@ REPLY = "@@ "         # the engine's answers on stdout start with this (it also 
 HELPER = Path(os.environ.get("PLUGHOST_HELPER") or ROOT / "build/host_rs/PlughostHelper.app/Contents/MacOS/plughost-helper")
 PLUGIN_FIELDS = ("format", "bundle", "class_name", "au")
 BUS_MAKEUP_DB = 20.0 * math.log10(math.sqrt(2.0))      # undoes the -3 dB pan law at centre
+SILENT_DB = -100.0    # as low as a fader goes in automation
 TAIL_S = 2.0          # rendered past the last clip, for reverb and delay tails
 
 
@@ -48,8 +49,20 @@ def playable(device: dict) -> bool:
     return device.get("enabled", True) and ("bundle" in plugin or "au" in plugin)
 
 
-def _chain(devices: list, directory: Path) -> list:
-    """Engine slots for a chain of device records (devices that cannot play are left out)."""
+def _db_ramp(points: list) -> list:
+    """Points in dB with enough added between them that straight lines in the engine's fader
+    scale stay within about 0.01 dB of straight lines in dB (a step of 1 dB is off by 0.006)."""
+    out = [[points[0][0], max(points[0][1], SILENT_DB)]] if points else []
+    for (t0, v0), (t1, v1) in zip(points, points[1:]):
+        v0, v1 = max(v0, SILENT_DB), max(v1, SILENT_DB)
+        steps = max(1, math.ceil(abs(v1 - v0)))
+        out += [[t0 + (t1 - t0) * i / steps, v0 + (v1 - v0) * i / steps] for i in range(1, steps + 1)]
+    return out
+
+
+def _chain(devices: list, directory: Path, automation=lambda device: {}) -> list:
+    """Engine slots for a chain of device records (devices that cannot play are left out).
+    `automation(device id)` gives a device's parameter curves."""
     chain = []
     for device in devices:
         if not playable(device):
@@ -60,6 +73,8 @@ def _chain(devices: list, directory: Path) -> list:
             slot["preset"] = str(blob_path(directory, device["state"]))
         if device.get("params"):
             slot["params"] = device["params"]                               # {title or "#id": 0..1}
+        if automation(device["id"]):
+            slot["automation"] = automation(device["id"])                   # {title or "#id": [[beat, 0..1]]}
         chain.append(slot)
     return chain
 
@@ -87,8 +102,15 @@ def compile_job(project: Project, directory: str | Path, seconds: Optional[float
     # one pass over the document (already in file order), grouped by what each record belongs to
     children: dict = {}
     for record in project.query():
-        owner = record.get("clip") if record["kind"] == "note" else record.get("track")
+        owner = record.get({"note": "clip", "point": "target"}.get(record["kind"], "track"))
         children.setdefault((record["kind"], owner), []).append(record)
+
+    def curves(owner: str, in_db: tuple = ()) -> dict:
+        """The automation of one record: {param: [[beat, value], ...]} in time order."""
+        found: dict = {}
+        for point in children.get(("point", owner), []):                # already ordered by param, then time
+            found.setdefault(point["param"], []).append([point["time"], point["value"]])
+        return {param: _db_ramp(points) if param in in_db else points for param, points in found.items()}
     all_tracks = children.get(("track", None), [])
     by_id = {t["id"]: t for t in all_tracks}
 
@@ -159,13 +181,17 @@ def compile_job(project: Project, directory: str | Path, seconds: Optional[float
                        "volume_db": 0.0 if prefader else track.get("volume_db", 0.0),
                        "pan": 0.0 if prefader else track.get("pan", 0.0), "prefader": prefader,
                        "parent": index[parents[0]] if parents and solo is None else -1,
-                       "sends": [{"to": index[send["to"]], "level_db": send["level_db"]}
+                       # fader and pan automation, unless the fader is left out (freeze)
+                       "automation": {} if prefader else curves(track["id"], in_db=("volume_db",)),
+                       "sends": [{"to": index[send["to"]], "level_db": send["level_db"],
+                                  **({"automation": ramp} if (ramp := curves(send["id"], in_db=("level_db",)).get("level_db")) else {})}
                                  for send in children.get(("send", track["id"]), [])
                                  if solo is None and by_id[send["to"]].get("type") == "return"],
-                       "chain": _chain(children.get(("device", track["id"]), []), directory), "clips": clips})
+                       "chain": _chain(children.get(("device", track["id"]), []), directory, curves), "clips": clips})
     return {"block": 512, "sum_64bit": True,
             "master_volume_db": 0.0 if prefader else head.get("master_volume_db", 0.0),
-            "master_chain": [] if solo is not None else _chain(children.get(("device", "project"), []), directory),
+            "master_volume_automation": [] if prefader else curves("project", in_db=("master_volume_db",)).get("master_volume_db", []),
+            "master_chain": [] if solo is not None else _chain(children.get(("device", "project"), []), directory, curves),
             "sample_rate": head.get("sample_rate", 48000), "tempo": head["tempo"],
             "seconds": seconds if seconds is not None else mix_seconds(project),
             "missing_audio_clips": missing, "project_tracks": tracks}

@@ -1,7 +1,7 @@
 From 7d3362b972c3910d2dcfcbac812ceee094badba9 Mon Sep 17 00:00:00 2001
 From: Brent Pinero <brentapinero@gmail.com>
 Date: Mon, 30 Nov 2026 12:31:31 -0800
-Subject: [PATCH 3/3] Time-stretch: Fixed Signalsmith clips drifting and
+Subject: [PATCH 3/4] Time-stretch: Fixed Signalsmith clips drifting and
  starting late when stretched
 
 ---

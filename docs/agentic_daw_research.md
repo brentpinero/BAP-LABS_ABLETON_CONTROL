@@ -624,7 +624,7 @@ What Phase 0 changed in the spec, from measurement rather than assumption: the d
     | Audio clips that need warp markers (varying ratio) | 164 (3%) |
     | Audio clips transposed | 485 |
     | Audio files no longer on disk | 450 |
-    | Automation envelopes not imported | 117 |
+    | Automation envelopes imported / not imported | 62 / 60 (see automation below) |
 
   - **Gate status:** tracks, clips and tempo are intact for 25 of 25. "Stock-mappable devices" cannot be met yet: the placeholders are almost all Live's own devices (Max for Live 331, Compressor 313, EQ Eight 202, Saturator 159, Roar 120), which need Phase 4's stock devices to map onto. The other placeholders are VST2 and AU plugins and plugins not installed here.
   - **Imported sets play:** a 26-track set rendered its first 30 s in 4.5 s (−17.2 LUFS). Of 14 imported plugin states sampled (Pro-L 2, Serum 2, Auto-Tune Pro, ValhallaRoom, Little AlterBoy, MSED), all 14 load and 13 move parameters off their defaults.
@@ -642,7 +642,24 @@ What Phase 0 changed in the spec, from measurement rather than assumption: the d
 
   - **Two upstream bugs, one patch:** the reader fed the stretcher a rounded number of input frames per block, which changes the ratio (the drift), and it primed the stretcher at speed 1 before the clip's speed was known, so the content lagged by the output latency times the change in speed (the offset).
   - **Not measured yet:** the sound quality of the stretch itself (transients, artefacts), which is Phase 3's gate. Varying-ratio clips (`warp_markers`, 3% of the imported clips) still play at file speed.
-- **Not yet built:** the 6 behaviours above, warp markers, automation in the model, DAWproject export, stems for groups and returns, renders inside the live session, and restricting what sandboxed code can read (it can read any file the user can).
+- **Automation (2026-12-05), in the document, the engine and the importer.**
+  - **In the document:** one `point` record per automation point (`target`, `param`, `time` in beats, `value`), so moving a point is a one-line diff. A parameter with points follows them in straight lines, held before the first and after the last. Targets: a track's `volume_db` and `pan`, a send's `level_db`, the master volume, and any parameter of a device's plugin. `song.automate(target, param, points)` replaces a curve.
+  - **Volumes ramp in straight lines of dB.** Tracktion ramps in fader position, so the compiler adds a point per dB of change (0.006 dB off at most).
+  - **Measured (`test_render.py`):**
+
+    | Check | Upstream Tracktion | Now |
+    |---|---|---|
+    | Track, group and master fader ramps against a straight line in dB | 0.12 to 0.29 dB off (trailing by 15 ms) | **0.004 to 0.019 dB** along the ramps |
+    | Pan sweep against the pan law | 0.53 dB off | **0.002 dB** |
+    | Send level ramp into an empty return | | 0.04 dB |
+    | A plugin parameter step: where the change begins | | **within 64 samples (0.8 ms)**, settled 1.3 ms later; exact against static renders on both sides |
+
+  - **Fork patch 0004:** Tracktion's fader takes the automated value at the start of each block and glides to it over 15 ms, so every ramp trails by that much. An automated fader or pan now reads its curve directly in 32-sample pieces.
+  - **Plugin parameters** are automated in the bridged plugin itself (Tracktion cannot see its parameters): curves are evaluated every 64 samples and sent to the helper as timed changes through two new arguments on `ph_process` and `ph_rt_process`. Offline, an automated chain is processed in 64-sample pieces, because many plugins apply a change only at a block boundary.
+  - **Gotchas:** JUCE reports a sample rate of 0 for the bridged processor, so the instance uses the rate it opened at. The playhead a plugin is given trails the audio it is processing by the plugin's reported latency; the curves are read that far ahead.
+  - **Import:** the 25 surveyed sets hold 122 automation envelopes besides the tempo and time-signature ones every set carries. **62 import** (25 send levels, 5 faders, 2 pans, 30 plugin parameters); 60 do not: 48 aim at Live's own devices, 7 are plugin on/off or mode switches, and 5 aim at plugins that did not import.
+  - **Not measured or built yet:** send automation still goes through Tracktion's own glide (the 0.04 dB is on the sum, a weak test); realtime resolution for plugin parameters is the device block; curves between points are always straight lines.
+- **Not yet built:** the 6 behaviours above, warp markers, DAWproject export, stems for groups and returns, renders inside the live session, and restricting what sandboxed code can read (it can read any file the user can).
 
 ### Phase 3: Musical model (3 months)
 

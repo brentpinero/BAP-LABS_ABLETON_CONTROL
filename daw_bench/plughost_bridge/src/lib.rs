@@ -9,7 +9,7 @@ use std::sync::Mutex;
 use std::time::Instant;
 
 use plughost::{
-    BlockContext, Chain, ChainSlot, Event, Events, Layout, PluginKind, PluginRef, ProcessMode,
+    AutomationEvent, ParameterChange, BlockContext, Chain, ChainSlot, Event, Events, Layout, PluginKind, PluginRef, ProcessMode,
     RealtimeConfig, RealtimeEndpoint, RealtimeOutput, Scanner, SpawnOptions, Transport,
 };
 use serde::Deserialize;
@@ -51,6 +51,7 @@ pub struct Bridge {
     outputs: usize,
     sr: f64,
     snapshot: Option<Vec<ChainSlot>>,
+    automation: Vec<AutomationEvent>,
     lent: Vec<u8>,    // bytes handed to the caller (state or parameter JSON); valid until the next lend
     produced: Events,
     error: std::ffi::CString,
@@ -63,6 +64,33 @@ pub struct Rt {
     outputs: usize,  // 1 or 2
     events: Events,
     produced: Events,
+    automation: Vec<AutomationEvent>,   // reserved up front: the audio thread never allocates
+}
+
+/// One parameter change inside a block: `value` (normalized 0..1) for parameter `id` of the
+/// plugin in `slot`, from sample `offset`.
+#[repr(C)]
+pub struct PhParam {
+    slot: u32,
+    offset: u32,
+    id: u64,
+    value: f64,
+}
+
+/// The most parameter changes one block carries; more are dropped.
+const MAX_AUTOMATION: usize = 1024;
+
+/// Fills `out` (reserved for MAX_AUTOMATION, so no allocation) from the C array.
+fn fill_automation(out: &mut Vec<AutomationEvent>, ptr: *const PhParam, n: u32, frames: usize) {
+    out.clear();
+    if ptr.is_null() || n == 0 {
+        return;
+    }
+    for p in unsafe { std::slice::from_raw_parts(ptr, n as usize) }.iter().take(MAX_AUTOMATION) {
+        if (p.offset as usize) < frames && p.value.is_finite() {
+            out.push(AutomationEvent::new(p.slot as usize, ParameterChange::new(p.id, p.offset as usize, p.value.clamp(0.0, 1.0))));
+        }
+    }
 }
 
 #[repr(C)]
@@ -238,7 +266,7 @@ fn open(helper: &Path, job: &Job) -> Result<Bridge, String> {
     Ok(Bridge {
         chain, plugins, name, vendor: infos[0].vendor.clone(), instrument,
         inputs: if instrument { 0 } else { outputs }, outputs, sr: job.sr,
-        snapshot: None, lent: Vec::new(), produced: Events::for_block(), error: Default::default(),
+        snapshot: None, automation: Vec::with_capacity(MAX_AUTOMATION), lent: Vec::new(), produced: Events::for_block(), error: Default::default(),
     })
 }
 
@@ -307,14 +335,16 @@ pub extern "C" fn ph_info_json(b: *mut Bridge, out: *mut c_char, len: usize) -> 
 
 #[unsafe(no_mangle)]
 pub extern "C" fn ph_process(b: *mut Bridge, inputs: *const *const f32, outputs: *const *mut f32,
-                             frames: u32, events: *const PhMidi, num_events: u32, t: PhTransport) -> i32 {
+                             frames: u32, events: *const PhMidi, num_events: u32, t: PhTransport,
+                             automation: *const PhParam, num_automation: u32) -> i32 {
     let b = unsafe { &mut *b };
     let n = frames as usize;
     let ins = unsafe { slices(inputs, b.inputs, n) };
     let mut outs = unsafe { slices_mut(outputs, b.outputs, n) };
     let mut evs = Events::for_block();
     if !fill_events(&mut evs, events, num_events) { return b.fail("too many events".into()); }
-    match b.chain.process_audio_f32(&context(n, t, b.sr), &ins, &mut outs, &[], &evs, &mut b.produced) {
+    fill_automation(&mut b.automation, automation, num_automation, n);
+    match b.chain.process_audio_f32(&context(n, t, b.sr), &ins, &mut outs, &b.automation, &evs, &mut b.produced) {
         Ok(()) => 0,
         Err(e) => b.fail(describe(&e)),
     }
@@ -329,6 +359,7 @@ pub extern "C" fn ph_rt_open(b: *mut Bridge, quantum: u32, latency_quanta: u32) 
         Ok(endpoint) => Box::into_raw(Box::new(Rt {
             endpoint, sr: b.sr, inputs: b.inputs, outputs: b.outputs,
             events: Events::for_block(), produced: Events::for_block(),
+            automation: Vec::with_capacity(MAX_AUTOMATION),
         })),
         Err(e) => { b.fail(describe(&e)); std::ptr::null_mut() }
     }
@@ -358,7 +389,8 @@ pub extern "C" fn ph_rt_stop(b: *mut Bridge) -> i32 {
 /// so this call does not allocate (plughost's endpoint never waits, locks or allocates either).
 #[unsafe(no_mangle)]
 pub extern "C" fn ph_rt_process(rt: *mut Rt, inputs: *const *const f32, outputs: *const *mut f32,
-                                frames: u32, events: *const PhMidi, num_events: u32, t: PhTransport) -> i32 {
+                                frames: u32, events: *const PhMidi, num_events: u32, t: PhTransport,
+                                automation: *const PhParam, num_automation: u32) -> i32 {
     let rt = unsafe { &mut *rt };
     let n = frames as usize;
     let mut ins: [&[f32]; 2] = [&[], &[]];
@@ -371,8 +403,9 @@ pub extern "C" fn ph_rt_process(rt: *mut Rt, inputs: *const *const f32, outputs:
     }
     let n_in = if inputs.is_null() { 0 } else { rt.inputs };
     if !fill_events(&mut rt.events, events, num_events) { return -1; }
+    fill_automation(&mut rt.automation, automation, num_automation, n);
     match rt.endpoint.process_audio_f32(&context(n, t, rt.sr), &ins[..n_in], &mut outs[..rt.outputs],
-                                        &[], &rt.events, &mut rt.produced) {
+                                        &rt.automation, &rt.events, &mut rt.produced) {
         Ok(RealtimeOutput::Processed) => 0,
         Ok(_) => 1,
         Err(_) => -1,
@@ -479,6 +512,25 @@ mod tests {
         ).unwrap();
         assert!(job.slots.is_none() && job.realtime);
         assert_eq!(job.single.class_name.as_deref(), Some("Serum 2"));
+    }
+
+    #[test]
+    fn automation_is_bounded_checked_and_never_grows_its_buffer() {
+        let mut out = Vec::with_capacity(MAX_AUTOMATION);
+        let capacity = out.capacity();
+        let changes: Vec<PhParam> = (0..MAX_AUTOMATION as u32 + 50)
+            .map(|i| PhParam { slot: 1, offset: i % 64, id: 7, value: i as f64 / 100.0 }).collect();
+        fill_automation(&mut out, changes.as_ptr(), changes.len() as u32, 64);
+        assert_eq!((out.len(), out.capacity()), (MAX_AUTOMATION, capacity));
+        assert_eq!((out[5].slot, out[5].change.id, out[5].change.offset), (1, 7, 5));
+        assert_eq!(out[300].change.value, 1.0);                        // clamped to 0..1
+        let odd = [PhParam { slot: 0, offset: 64, id: 1, value: 0.5 },      // past the block
+                   PhParam { slot: 0, offset: 0, id: 1, value: f64::NAN },
+                   PhParam { slot: 0, offset: 3, id: 1, value: 0.25 }];
+        fill_automation(&mut out, odd.as_ptr(), 3, 64);
+        assert_eq!(out.len(), 1);
+        fill_automation(&mut out, std::ptr::null(), 9, 64);
+        assert!(out.is_empty());
     }
 
     #[test]

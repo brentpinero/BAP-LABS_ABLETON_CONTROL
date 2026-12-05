@@ -15,8 +15,9 @@ What is kept but cannot play yet (so nothing is dropped silently):
     here: switched-off placeholder devices that say what they were
     warped audio that needs stretching, and transposed audio: the clip records what it needs
     (`source_bpm`, `warp_markers`, `pitch`); the engine applies them when it can
-What is only counted in the report: session-view clips, automation envelopes (tempo changes
-among them: the project has one tempo).
+    automation of faders, pan, sends, the master volume and imported plugins' parameters
+What is only counted in the report: session-view clips, and automation of what did not come
+across (Live's own devices, tempo: the project has one tempo).
 
 The project uses Live's pan law (`pan_law: "0+3"`), so faders mean what they meant in Live.
 Audio files are referenced where they are, not copied.
@@ -106,11 +107,45 @@ class _Import:
         self.directory, self.source = directory, path
         self.installed = _installed_vst3()
         self.project = Project.new()
+        self.targets: dict = {}       # Live automation target id -> (record id or a maker of it, param, value conversion)
+        self.points = 0               # envelopes imported so far (numbers their points' ids)
+        self.housekeeping: set = set()   # the master's tempo and time-signature targets
         self.report = {"creator": self.root.get("Creator"), "tracks": {}, "clips": {"midi": 0, "audio": 0},
                        "notes": 0, "missing_audio_files": 0,
                        "audio_needs": {"nothing": 0, "source_bpm": 0, "warp_markers": 0, "pitch": 0},
                        "devices": {"plugin": 0, "placeholder": 0}, "placeholders": {}, "sends": 0,
+                       "automation_envelopes": 0,
                        "not_imported": {"session_clips": 0, "automation_envelopes": 0, "tempo_changes": False}}
+
+    # ---- automation -----------------------------------------------------------------------
+    def target(self, control: Optional[ET.Element], owner: str, param: str, convert) -> None:
+        """Remembers that envelopes aimed at this Live control automate `param` of record `owner`;
+        `convert` turns Live's value into ours (a gain into dB)."""
+        automation = control.find("AutomationTarget") if control is not None else None
+        if automation is not None:
+            self.targets[automation.get("Id")] = (owner, param, convert)
+
+    def envelopes(self, track: ET.Element) -> None:
+        """A track's automation envelopes as points, where their target came across."""
+        for envelope in track.findall("AutomationEnvelopes/Envelopes/AutomationEnvelope"):
+            if _v(envelope, "EnvelopeTarget/PointeeId") in self.housekeeping:
+                continue                                   # every set has these; tempo changes are reported apart
+            known = self.targets.get(_v(envelope, "EnvelopeTarget/PointeeId"))
+            events =[(max(0.0, float(e.get("Time"))), float(e.get("Value"))) for e in envelope.findall("Automation/Events/FloatEvent")]
+            if known is None or not events:
+                self.report["not_imported"]["automation_envelopes"] += 1
+                continue
+            owner, param, convert = known
+            if not isinstance(owner, str):                 # a send that was off: it exists now that it is automated
+                owner = owner()
+            # Live writes the value before the song as an event far in the past (clamped to 0 above);
+            # when the song also has an event at 0, that one is the value there
+            if len(events) > 1 and events[1][0] == 0.0:
+                events = events[1:]
+            for n, (time, value) in enumerate(events):     # two events at one time are a step: ids keep their order
+                self.project.add("point", id=f"p{self.points}_{n:05d}", target=owner, param=param, time=time, value=convert(value))
+            self.points += 1
+            self.report["automation_envelopes"] += 1
 
     # ---- devices --------------------------------------------------------------------------
     def devices(self, owner: str, chain: Optional[ET.Element], prefix: str) -> None:
@@ -130,6 +165,9 @@ class _Import:
                     why = fields["plugin"]["name"]
                     self.report["placeholders"][why] = self.report["placeholders"].get(why, 0) + 1
                 self.project.add("device", id=f"{prefix}{order}", track=owner, order=float(order), **fields)
+                if "bundle" in fields["plugin"]:           # its parameters can be automated: by plugin parameter id
+                    for parameter in device.findall("ParameterList/PluginFloatParameter"):
+                        self.target(parameter.find("ParameterValue"), f"{prefix}{order}", f"#{_v(parameter, 'ParameterId')}", float)
                 order += 1
 
         walk(chain)
@@ -249,11 +287,23 @@ class _Import:
             for track in tracks:
                 tid, mix = f"t{track.get('Id')}", track.find("DeviceChain/Mixer")
                 self.devices(tid, track.find("DeviceChain/DeviceChain/Devices"), f"d{track.get('Id')}_")
+                self.target(mix.find("Volume"), tid, "volume_db", _db)
+                self.target(mix.find("Pan"), tid, "pan", float)
                 for i, holder in enumerate(mix.findall("Sends/TrackSendHolder")):
-                    level = _db(_f(holder, "Send/Manual", 0.0))
-                    if level > FADER_FLOOR_DB + 1 and i < len(returns) and returns[i] != tid:
-                        p.add("send", id=f"s{track.get('Id')}_{i}", track=tid, to=returns[i], level_db=level)
-                        self.report["sends"] += 1
+                    level, sid = _db(_f(holder, "Send/Manual", 0.0)), f"s{track.get('Id')}_{i}"
+                    if i >= len(returns) or returns[i] == tid:
+                        continue
+
+                    def send(sid=sid, tid=tid, to=returns[i], level=level) -> str:
+                        """The send's id, making the send if it is not there yet."""
+                        if sid not in p.records:
+                            p.add("send", id=sid, track=tid, to=to, level_db=level)
+                            self.report["sends"] += 1
+                        return sid
+
+                    if level > FADER_FLOOR_DB + 1:
+                        send()
+                    self.target(holder.find("Send"), send, "level_db", _db)      # an off send exists once it is automated
                 for n, clip in enumerate(track.findall("DeviceChain/MainSequencer/*/ArrangerAutomation/Events/*")):
                     cid = f"c{track.get('Id')}_{n}"
                     if clip.tag == "MidiClip":
@@ -261,7 +311,10 @@ class _Import:
                     elif clip.tag == "AudioClip":
                         self.audio_clip(tid, clip, cid, tempo)
                 self.report["not_imported"]["session_clips"] += len(track.findall("DeviceChain/MainSequencer/ClipSlotList/ClipSlot/ClipSlot/Value/*"))
-                self.report["not_imported"]["automation_envelopes"] += len(track.findall("AutomationEnvelopes/Envelopes/AutomationEnvelope"))
+            self.target(mixer.find("Volume"), "project", "master_volume_db", _db)
+            self.housekeeping = {t.get("Id") for name in ("Tempo", "TimeSignature") for t in mixer.findall(f"{name}/AutomationTarget")}
+            for track in [master, *tracks]:                # after every target is known
+                self.envelopes(track)
         # tempo automation: a set that has it will drift from this project's single tempo
         tempo_target = mixer.find("Tempo/AutomationTarget")
         tempo_id = tempo_target.get("Id") if tempo_target is not None else None
@@ -346,6 +399,7 @@ def survey(paths: List[str], out: str | Path) -> dict:
              "audio_clips_transposed": sum(r["audio_needs"]["pitch"] for r in reports),
              "sets_with_tempo_changes": sum(r["not_imported"]["tempo_changes"] for r in reports),
              "missing_audio_files": sum(r["missing_audio_files"] for r in reports),
+             "automation_envelopes": sum(r["automation_envelopes"] for r in reports),
              "automation_envelopes_not_imported": sum(r["not_imported"]["automation_envelopes"] for r in reports),
              "session_clips_not_imported": sum(r["not_imported"]["session_clips"] for r in reports)}
     placeholders: dict = {}

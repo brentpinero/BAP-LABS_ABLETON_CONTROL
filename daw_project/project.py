@@ -25,6 +25,11 @@ Entities (`kind`), each with a unique `id`; times are in beats:
              into the file), gain_db?, pitch? (semitones), source_bpm? (the file's tempo: the clip
              then follows the song's)
     note     clip, start, length, pitch, velocity
+    point    target (a track, send, device or "project"), param, time, value: one automation
+             point. A parameter that has points follows them (straight lines between points,
+             held before the first and after the last) instead of its plain field. Params: a
+             track's volume_db and pan, a send's level_db, the project's master_volume_db, and
+             a device's plugin parameters by title or "#id" (0..1).
 Unknown fields are kept as they are, so newer files survive older code.
 
 Every change happens inside a transaction, which is attributed, validated as a whole, can be
@@ -53,6 +58,8 @@ FORMAT = 1
 FILE = "project.jsonl"
 HISTORY = "history.jsonl"       # undo/redo stacks; local working state, safe to delete or gitignore
 HISTORY_LIMIT = 200
+# what automation points may drive, per kind of target (a device: any parameter of its plugin)
+AUTOMATABLE = {"track": ("volume_db", "pan"), "send": ("level_db",), "project": ("master_volume_db",)}
 TRACK_TYPES = ("audio", "group", "return")     # "audio" (the default, may be absent) holds clips
 HISTORY_RECORDS = 30_000        # about 5 MB; the file is read on every load, so it stays small
 
@@ -78,6 +85,8 @@ SCHEMA: Dict[str, Kind] = {
                     {"clip": ("clip",)}, ("clip", "start", "pitch")),
     "send":    Kind(5, "s", {"track": str, "to": str, "level_db": _NUM}, {"track": ("track",), "to": ("track",)},
                     ("track", "to")),
+    "point":   Kind(6, "p", {"target": str, "param": str, "time": _NUM, "value": _NUM},
+                    {"target": ("track", "device", "send", "project")}, ("target", "param", "time")),
 }
 # kinds something else can refer to: only removing one of these can orphan other records
 _REFERENCED = {target for kind in SCHEMA.values() for targets in kind.refs.values() for target in targets}
@@ -124,6 +133,10 @@ def _check(record: dict, records: Dict[str, dict]) -> None:
                 raise ProjectError(f"{rid}: parent {record['parent']!r} is not a group above it")
             seen.add(up)
             up = records[up].get("parent")
+    if kind == "point":
+        allowed = AUTOMATABLE.get(records[record["target"]]["kind"])      # None: a device, any of its plugin's parameters
+        if allowed is not None and record["param"] not in allowed:
+            raise ProjectError(f"{rid}: {record['param']!r} cannot be automated on a {records[record['target']]['kind']}; {allowed} can")
     if kind == "send" and (records[record["to"]].get("type") != "return" or record["to"] == record["track"]):
         raise ProjectError(f"{rid}: a send goes to a return track other than its own")
 

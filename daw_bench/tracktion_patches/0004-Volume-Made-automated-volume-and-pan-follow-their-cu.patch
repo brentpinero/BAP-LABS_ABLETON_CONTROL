@@ -1,0 +1,98 @@
+From 635c2af339a6499ceb0bd28adda661cea04df4c3 Mon Sep 17 00:00:00 2001
+From: Brent Pinero <brentapinero@gmail.com>
+Date: Sat, 5 Dec 2026 17:44:32 -0600
+Subject: [PATCH 4/4] Volume: Made automated volume and pan follow their curves
+ instead of trailing by the smoothing time
+
+---
+ .../internal/tracktion_VolumeAndPan.cpp       | 57 +++++++++++++++++++
+ .../plugins/internal/tracktion_VolumeAndPan.h |  1 +
+ 2 files changed, 58 insertions(+)
+
+diff --git a/modules/tracktion_engine/plugins/internal/tracktion_VolumeAndPan.cpp b/modules/tracktion_engine/plugins/internal/tracktion_VolumeAndPan.cpp
+index 85a7fa9..97e890d 100644
+--- a/modules/tracktion_engine/plugins/internal/tracktion_VolumeAndPan.cpp
++++ b/modules/tracktion_engine/plugins/internal/tracktion_VolumeAndPan.cpp
+@@ -232,6 +232,55 @@ void VolumeAndPanPlugin::setSmoothedValueTargets (TimePosition time, bool update
+     }
+ }
+ 
++void VolumeAndPanPlugin::applyAutomatedGains (const PluginRenderContext& fc, juce::AudioBuffer<float>& buffer)
++{
++    // The curves, in straight pieces short enough to follow any automation: the gain at each
++    // piece's start and end comes from the curve at exactly those times
++    constexpr int pieceLength = 32;
++
++    const auto gainsAt = [this] (TimePosition time, float& gainL, float& gainR)
++    {
++        const auto sliderPos = volParam->getCurve().getValueAt (time, getSliderPos()) + getVCAPosDelta (time);
++        const auto pan = panParam->getCurve().getValueAt (time, getPan());
++        getGainsFromVolumeFaderPositionAndPan (sliderPos, pan, getPanLaw(), gainL, gainR);
++
++        if (polarity)
++        {
++            gainL = -gainL;
++            gainR = -gainR;
++        }
++    };
++
++    const auto numSamples = fc.bufferNumSamples;
++    const auto timeAt = [&fc, numSamples] (int sample)
++    {
++        return fc.editTime.getStart() + fc.editTime.getLength() * (sample / (double) juce::jmax (1, numSamples));
++    };
++
++    float startL = 0.0f, startR = 0.0f;
++    gainsAt (timeAt (0), startL, startR);
++
++    for (int done = 0; done < numSamples;)
++    {
++        const auto num = juce::jmin (pieceLength, numSamples - done);
++        float endL = 0.0f, endR = 0.0f;
++        gainsAt (timeAt (done + num), endL, endR);
++
++        buffer.applyGainRamp (0, fc.bufferStartSample + done, num, startL, endL);
++
++        if (buffer.getNumChannels() > 1)
++            buffer.applyGainRamp (1, fc.bufferStartSample + done, num, startR, endR);
++
++        startL = endL;
++        startR = endR;
++        done += num;
++    }
++
++    // Leave the glide where the curve ended, in case the automation is removed
++    smoothedGainL.setCurrentAndTargetValue (startL);
++    smoothedGainR.setCurrentAndTargetValue (startR);
++}
++
+ void VolumeAndPanPlugin::applyToBuffer (const PluginRenderContext& fc)
+ {
+     if (isEnabled())
+@@ -245,6 +294,14 @@ void VolumeAndPanPlugin::applyToBuffer (const PluginRenderContext& fc)
+             if (numChansIn < 1)
+                 return;
+ 
++            // Automated volume or pan is read from its curve, not glided towards: the glide
++            // below is for a fader being moved, and trails a ramp by its own length
++            if (numChansIn <= 2 && (volParam->getCurve().getNumPoints() > 0 || panParam->getCurve().getNumPoints() > 0))
++            {
++                applyAutomatedGains (fc, *buffer);
++                return;
++            }
++
+             setSmoothedValueTargets (fc.editTime.getStart(), numChansIn > 2);
+ 
+             smoothedGainL.applyGain (buffer->getWritePointer (0, fc.bufferStartSample), fc.bufferNumSamples);
+diff --git a/modules/tracktion_engine/plugins/internal/tracktion_VolumeAndPan.h b/modules/tracktion_engine/plugins/internal/tracktion_VolumeAndPan.h
+index 12a877a..f37c84b 100644
+--- a/modules/tracktion_engine/plugins/internal/tracktion_VolumeAndPan.h
++++ b/modules/tracktion_engine/plugins/internal/tracktion_VolumeAndPan.h
+@@ -88,6 +88,7 @@ private:
+     void setSmoothedValueTargets (TimePosition, bool);
+     void refreshVCATrack();
+     float getVCAPosDelta (TimePosition);
++    void applyAutomatedGains (const PluginRenderContext&, juce::AudioBuffer<float>&);
+ 
+     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (VolumeAndPanPlugin)
+ };

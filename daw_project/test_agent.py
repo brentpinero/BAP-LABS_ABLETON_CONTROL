@@ -566,3 +566,43 @@ def test_freeze_and_flatten_keep_the_sound_and_unfreeze_restores_the_track(tmp_p
     assert flat.query("device", track="tdrums") == [] and "frozen" not in flat.get("tdrums")
     assert null(mix("flat"), live) < -100
     assert not agent.execute(d, 'song.freeze("Bass")')["ok"]              # MIDI into an effect: silent, nothing to freeze
+
+
+# ---- automation ------------------------------------------------------------------------------
+def test_automate_writes_points_replaces_them_and_reads_them_back(tmp_path):
+    song = song_for(tmp_path)
+    reverb = song.add_track("Reverb", type="return")
+    send = song.send("Bass", reverb, -12.0)
+    song.automate("Bass", "volume_db", [(0, -6), (8, 0)])
+    song.automate("Bass", "pan", [(0, -1), (4, 1)])
+    song.automate(send, "level_db", [(0, -40), (4, -6)])
+    song.automate("master", "master_volume_db", [(0, 0), (16, -3)])
+    song.automate("ddist", "Drive", [(0, 0.2), (2, 0.9)])
+    song._commit()
+    assert song.automation("Bass") == {"pan": [(0.0, -1.0), (4.0, 1.0)], "volume_db": [(0.0, -6.0), (8.0, 0.0)]}
+    assert song.automation("ddist") == {"Drive": [(0.0, 0.2), (2.0, 0.9)]} and song.automation("Drums") == {}
+    before = song.project.dumps()
+    song.automate("Bass", "volume_db", [(0, -6), (8, 0), (12, -20)])       # the two it had, and one more
+    change = song._commit()
+    assert len(song.automation("Bass")["volume_db"]) == 3 and len(song.project.query("point")) == 11
+    assert len([line for line in song.project.dumps().splitlines() if line not in before]) == 3
+    song.automate("Bass", "pan", [])
+    assert "pan" not in song.automation("Bass") and change is not None
+    job = rd.compile_job(song.project, tmp_path)
+    bass = job["project_tracks"][0]
+    assert bass["automation"]["volume_db"][0] == [0.0, -6.0] and len(bass["automation"]["volume_db"]) == 27   # 1 dB steps
+    assert bass["chain"][0]["automation"] == {"Drive": [[0.0, 0.2], [2.0, 0.9]]}
+    assert bass["sends"][0]["automation"][-1] == [4.0, -6.0] and job["master_volume_automation"][-1] == [16.0, -3.0]
+    assert rd.compile_job(song.project, tmp_path, seconds=3.0, solo="tbass", prefader=True)["project_tracks"][0]["automation"] == {}
+
+
+def test_automation_goes_with_what_it_automates_and_only_drives_real_parameters(tmp_path):
+    d = fixture_song(tmp_path)
+    r = agent.execute(d, 'song.automate("Bass", "volume_db", [(0, -6), (4, 0)])\nsong.automate("ddist", "Drive", [(0, 0.1)])')
+    assert r["ok"] and r["changed"] == 3 and all(line.startswith('+{"kind":"point"') for line in r["diff"])
+    r = agent.execute(d, 'song.remove(song.find("Bass"))\nresult = song.query("point")')
+    assert r["ok"] and r["result"] == []                              # the track took its automation, and its device's
+    for code in ('song.automate("Drums", "level_db", [(0, 0)])',       # a track has no send level
+                 'song.automate("master", "pan", [(0, 0)])',
+                 'song.automate("nothing here", "volume_db", [(0, 0)])'):
+        assert "ProjectError" in agent.execute(d, code, dry_run=True)["error"], code

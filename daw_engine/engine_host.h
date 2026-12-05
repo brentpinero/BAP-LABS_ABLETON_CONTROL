@@ -36,6 +36,9 @@ public:
           bridge (b), info (std::move (info)), openRate (sr), openBlock (block)
     {
         events.reserve (4096);
+        changes.reserve (1024);
+        pieceChanges.reserve (1024);
+        pieceEvents.reserve (4096);
         setLatencySamples ((int) this->info["latency"]);
         instances().add (this);
     }
@@ -106,6 +109,24 @@ public:
             return juce::JSON::parse (juce::String::fromUTF8 ((const char*) json, (int) n));
         std::cerr << "parameters: " << (lock ? ph_last_error (bridge) : "recovering") << "\n";
         return {};
+    }
+
+    // The id of the first parameter in `list` (this slot's parameters()) whose title, or
+    // "#<id>", is `key`; -1 if there is none.
+    static juce::int64 parameterId (const juce::var& list, const juce::String& key)
+    {
+        if (auto* params = list.getArray())
+            for (auto& p : *params)
+                if (p["title"].toString() == key || "#" + p["id"].toString() == key)
+                    return (juce::int64) p["id"];
+        return -1;
+    }
+
+    // Automates one parameter: `points` are (seconds, value 0..1) in time order. Before playback.
+    void automate (int slot, juce::int64 id, std::vector<std::pair<double, double>> points)
+    {
+        if (! points.empty())
+            curves.push_back ({ slot, id, std::move (points), -1.0 });
     }
 
     // Sets the first parameter in `list` (this slot's parameters()) whose title, or "#<id>",
@@ -195,6 +216,18 @@ public:
                 t.playing = pos->getIsPlaying() ? 1 : 0;
             }
 
+        // Parameter automation: each curve evaluated every `automationStep` samples of the
+        // block, and sent only where its value moves.
+        // The playhead position a plugin is given trails the audio it is processing by the
+        // latency the plugin reports (measured: a change landed exactly that late), so the
+        // curves are read that far ahead.
+        changes.clear();
+        const auto audioPosition = t.sample_position + getLatencySamples();
+        for (auto& curve : curves)
+            for (int offset = 0; offset < n && changes.size() < changes.capacity(); offset += automationStep)
+                if (const double value = curve.at ((double) (audioPosition + offset) / openRate); value != curve.sent)
+                    changes.push_back ({ (uint32_t) curve.slot, (uint32_t) offset, (uint64_t) curve.id, curve.sent = value });
+
         const int ins = (int) info["inputs"], outs = (int) info["outputs"];
         const float* in[2] = { buffer.getReadPointer (0), buffer.getReadPointer (juce::jmin (1, buffer.getNumChannels() - 1)) };
         float* out[2] = { scratch.getWritePointer (0), scratch.getWritePointer (1) };
@@ -205,13 +238,43 @@ public:
         int r;
         if (isNonRealtime() || rt == nullptr)
         {
-            r = ph_process (bridge, ins > 0 ? in : nullptr, out, (uint32_t) n, events.data(), (uint32_t) events.size(), t);
+            if (curves.empty())
+            {
+                r = ph_process (bridge, ins > 0 ? in : nullptr, out, (uint32_t) n, events.data(), (uint32_t) events.size(), t, nullptr, 0);
+            }
+            else
+            {
+                // Many plugins apply a parameter change only at the next block boundary, so an
+                // automated chain is processed in pieces of automationStep: each change then
+                // lands at the start of its own piece.
+                r = 0;
+                for (int start = 0; start < n && r == 0; start += automationStep)
+                {
+                    const int length = juce::jmin (automationStep, n - start);
+                    pieceEvents.clear();
+                    for (auto& e : events)
+                        if ((int) e.offset >= start && (int) e.offset < start + length)
+                            pieceEvents.push_back ({ e.offset - (uint32_t) start, e.status, e.data1, e.data2, 0 });
+                    pieceChanges.clear();
+                    for (auto& c : changes)
+                        if ((int) c.offset == start)
+                            pieceChanges.push_back ({ c.slot, 0, c.id, c.value });
+                    const float* pieceIn[2] = { in[0] + start, in[1] + start };
+                    float* pieceOut[2] = { out[0] + start, out[1] + start };
+                    auto pieceTransport = t;
+                    pieceTransport.sample_position += start;
+                    r = ph_process (bridge, ins > 0 ? pieceIn : nullptr, pieceOut, (uint32_t) length,
+                                    pieceEvents.data(), (uint32_t) pieceEvents.size(), pieceTransport,
+                                    pieceChanges.data(), (uint32_t) pieceChanges.size());
+                }
+            }
             delayBy (n);   // match the realtime path's latency
         }
         else
         {
             r = (n == quantum) ? ph_rt_process (rt, ins > 0 ? in : nullptr, out, (uint32_t) n,
-                                                events.data(), (uint32_t) events.size(), t)
+                                                events.data(), (uint32_t) events.size(), t,
+                                                changes.data(), (uint32_t) changes.size())
                                : -2;   // a block of another size: plughost would resync
             if (r == 1) fallbacks.fetch_add (1);
             if (r == -2) { sizeMismatches.fetch_add (1); scratch.clear(); }
@@ -354,6 +417,30 @@ private:
     int openBlock = 0, quantum = 0, extra = 0, delayPos = 0;
     juce::AudioBuffer<float> delay { 2, 8192 };
     std::vector<ph_midi> events;
+
+    // One automated plugin parameter: straight lines between (seconds, value) points, held
+    // before the first and after the last.
+    struct Curve
+    {
+        int slot = 0;
+        juce::int64 id = 0;
+        std::vector<std::pair<double, double>> points;
+        double sent = -1.0;     // the value last sent to the plugin
+
+        double at (double seconds) const
+        {
+            if (seconds <= points.front().first) return points.front().second;
+            if (seconds >= points.back().first)  return points.back().second;
+            const auto next = std::upper_bound (points.begin(), points.end(), seconds,
+                                                [] (double s, const auto& p) { return s < p.first; });
+            const auto& a = *(next - 1);
+            return a.second + (next->second - a.second) * (seconds - a.first) / (next->first - a.first);
+        }
+    };
+    static constexpr int automationStep = 64;
+    std::vector<Curve> curves;      // set before playback; read on the audio thread
+    std::vector<ph_param> changes, pieceChanges;
+    std::vector<ph_midi> pieceEvents;
     juce::AudioBuffer<float> scratch { 2, 4096 };
     std::atomic<int> fallbacks { 0 }, sizeMismatches { 0 }, errors { 0 };
     juce::Array<juce::var> recoveries;
@@ -524,20 +611,49 @@ static bool addBridgedChain (te::Edit& edit, te::PluginList& list, const juce::v
         return std::cerr << where << ": devices failed to load: " << (ext ? ext->getLoadError() : juce::String()) << "\n", false;
 
     for (int slot = 0; slot < chain->size(); ++slot)
-        if (auto* wanted = chain->getReference (slot)["params"].getDynamicObject())
-        {
-            const auto params = inst->parameters (slot);
+    {
+        const auto& spec = chain->getReference (slot);
+        auto* wanted = spec["params"].getDynamicObject();
+        auto* automated = spec["automation"].getDynamicObject();     // {title or "#id": [[beat, value 0..1]]}
+        if (wanted == nullptr && automated == nullptr)
+            continue;
+        const auto params = inst->parameters (slot);
+        if (wanted != nullptr)
             for (auto& w : wanted->getProperties())
                 if (! inst->setParameter (slot, params, w.name.toString(), (double) w.value))
                     return std::cerr << where << " device " << slot << ": no parameter " << w.name.toString() << "\n", false;
-        }
+        if (automated != nullptr)
+            for (auto& a : automated->getProperties())
+            {
+                const auto id = PlughostInstance::parameterId (params, a.name.toString());
+                if (id < 0)
+                    return std::cerr << where << " device " << slot << ": no parameter " << a.name.toString() << "\n", false;
+                std::vector<std::pair<double, double>> points;
+                if (auto* list = a.value.getArray())
+                    for (auto& p : *list)
+                        points.push_back ({ edit.tempoSequence.toTime (te::BeatPosition::fromBeats ((double) p[0])).inSeconds(), (double) p[1] });
+                inst->automate (slot, id, std::move (points));
+            }
+    }
     return true;
+}
+
+// Writes automation points [[beat, value]] into a Tracktion parameter's curve, each value
+// through `toParameter` (a volume in dB becomes a fader position).
+template <typename ToParameter>
+static void addAutomation (te::Edit& edit, te::AutomatableParameter& parameter, const juce::var& points, ToParameter&& toParameter)
+{
+    if (auto* list = points.getArray())
+        for (auto& p : *list)
+            parameter.getCurve().addPoint (edit.tempoSequence.toTime (te::BeatPosition::fromBeats ((double) p[0])),
+                                           (float) toParameter ((double) p[1]), 0.0f, nullptr);
 }
 
 // Builds the edit's tracks from a compiled native project (daw_project/render.py):
 //   [{"kind": "audio" | "group" | "return", "parent": index of its group or -1,
-//     "volume_db", "makeup_db"?, "pan", "mute", "prefader"?, "sends": [{"to": index of a return, "level_db"}],
-//     "chain": [{"bundle", "class_name"?, "preset"?, "params"?}],
+//     "volume_db", "makeup_db"?, "pan", "mute", "prefader"?, "automation"?: {"volume_db", "pan": [[beat, value]]},
+//     "sends": [{"to": index of a return, "level_db", "automation"?: [[beat, dB]]}],
+//     "chain": [{"bundle", "class_name"?, "preset"?, "params"?, "automation"?: {title or "#id": [[beat, 0..1]]}}],
 //     "clips": [{"type": "midi", "start", "length", "notes": [[pitch, start, length, velocity]]}
 //               | {"type": "audio", "start", "length", "offset", "file", "gain_db"?, "source_bpm"?, "pitch"?}]}]
 // plus `masterChain`, the devices on the master. Times are beats; note starts are relative to
@@ -639,6 +755,7 @@ static bool buildProjectTracks (te::Edit& edit, const juce::Array<juce::var>& sp
                 auto& send = dynamic_cast<te::AuxSendPlugin&> (*out);
                 send.busNumber = (int) s["to"];
                 send.setGainDb ((float) (double) s["level_db"]);
+                addAutomation (edit, *send.gain, s["automation"], [] (double db) { return te::decibelsToVolumeFaderPosition ((float) db); });
             }
 
         auto* volPan = audio != nullptr ? audio->getVolumePlugin() : folder != nullptr ? folder->getVolumePlugin() : nullptr;
@@ -649,6 +766,11 @@ static bool buildProjectTracks (te::Edit& edit, const juce::Array<juce::var>& sp
         volPan->setPanLaw ((bool) t.getProperty ("prefader", false) ? te::PanLawLinear : te::PanLaw3dBCenter);
         volPan->setVolumeDb ((float) ((double) t.getProperty ("volume_db", 0.0) + (double) t.getProperty ("makeup_db", 0.0)));
         volPan->setPan ((float) (double) t.getProperty ("pan", 0.0));
+        // "automation": {"volume_db": [[beat, dB]], "pan": [[beat, -1..1]]}; the make-up rides on the fader
+        const double makeup = t.getProperty ("makeup_db", 0.0);
+        addAutomation (edit, *volPan->volParam, t["automation"]["volume_db"],
+                       [makeup] (double db) { return te::decibelsToVolumeFaderPosition ((float) (db + makeup)); });
+        addAutomation (edit, *volPan->panParam, t["automation"]["pan"], [] (double pan) { return pan; });
         made[i]->setMute ((bool) t.getProperty ("mute", false));
     }
     return addBridgedChain (edit, edit.getMasterPluginList(), masterChain, 0, "master", realtime);

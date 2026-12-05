@@ -10,7 +10,8 @@
     libraries also log to stdout). Problems are explained on stderr.
 
     render job   {"helper", "output", "sample_rate", "block", "tempo", "seconds", "sum_64bit",
-                  "master_volume_db", "master_chain": [slot], "project_tracks": [track]}
+                  "master_volume_db", "master_volume_automation"?: [[beat, dB]], "master_chain": [slot],
+                  "project_tracks": [track]}
                  (tracks and slots: see buildProjectTracks in engine_host.h)
                  -> {"ok": true, "wrote_audio": bool, "render_s", "bridged": [per-helper report]}
                  Tracktion writes no file when the whole render is silent: wrote_audio is false.
@@ -61,6 +62,8 @@ struct Host
             return std::cerr << "the job has no project_tracks\n", nullptr;
         edit->tempoSequence.getTempo (0)->setBpm ((double) job.getProperty ("tempo", 120.0));
         edit->getMasterVolumePlugin()->setVolumeDb ((float) (double) job.getProperty ("master_volume_db", 0.0));
+        addAutomation (*edit, *edit->getMasterVolumePlugin()->volParam, job["master_volume_automation"],
+                       [] (double db) { return te::decibelsToVolumeFaderPosition ((float) db); });
         if (! buildProjectTracks (*edit, *tracks, job["master_chain"], realtime))
             return nullptr;
         return edit;

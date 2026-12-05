@@ -371,6 +371,26 @@ class Song:
         """Render the song as it is now (uncommitted edits included): {ok, output, analysis: {lufs_integrated, true_peak_dbtp, band_energy_fractions, ...}, delta vs the previous render, stems per track if asked}."""
         return self.host.render(self.project.dumps(), stems, seconds)
 
+    # ---- automation -----------------------------------------------------------------------
+    def _automated(self, target: str) -> str:
+        """The record automation belongs to: a device or send id as given, else a track or "master"."""
+        return target if self.project.records.get(target, {}).get("kind") in ("device", "send") else self.find(target)
+
+    def automate(self, target: str, param: str, points: Iterable) -> List[str]:
+        """Replace a parameter's automation with points [(beat, value)]: straight lines between them, held outside; [] removes it. target: a track (volume_db, pan), a send id (level_db), "master" (master_volume_db) or a device id (plugin parameter title or "#id", 0..1)."""
+        owner, project = self._automated(target), self._edit()
+        for point in project.query("point", target=owner, param=param):
+            project.remove(point["id"])
+        return [project.add("point", target=owner, param=param, time=float(time), value=float(value))
+                for time, value in points]
+
+    def automation(self, target: str) -> dict:
+        """A track's, send's, device's or "master"'s automation: {param: [(beat, value)]}."""
+        found: dict = {}
+        for point in self.project.query("point", target=self._automated(target)):
+            found.setdefault(point["param"], []).append((point["time"], point["value"]))
+        return found
+
     # ---- real-time playback ---------------------------------------------------------------
     def play(self, start: Optional[float] = None) -> dict:
         """Play the song in real time as it is now (uncommitted edits included) from `start` beats (default: where it is); returns {beats, seconds, playing}."""

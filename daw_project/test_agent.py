@@ -596,6 +596,32 @@ def test_automate_writes_points_replaces_them_and_reads_them_back(tmp_path):
     assert rd.compile_job(song.project, tmp_path, seconds=3.0, solo="tbass", prefader=True)["project_tracks"][0]["automation"] == {}
 
 
+def test_a_step_keeps_its_direction_and_wild_values_stay_in_range(tmp_path):
+    for attempt in range(8):                               # ids are random: the order must not depend on them
+        song = song_for(tmp_path / str(attempt))
+        song.automate("Bass", "volume_db", [(0, 0), (4, 0), (4, -12), (8, -12)])
+        song._commit()
+        assert [value for _, value in song.automation("Bass")["volume_db"]] == [0.0, 0.0, -12.0, -12.0]
+        ramp = rd.compile_job(song.project, tmp_path / str(attempt))["project_tracks"][0]["automation"]["volume_db"]
+        assert ramp == [[0.0, 0.0], [4.0, 0.0], [4.0, -12.0], [8.0, -12.0]]            # a step, not a staircase
+    for bad in ([(0, 10 ** 400)], [(0, float("nan"))], [(float("inf"), 0)], [(0, "loud")], [3]):
+        with pytest.raises(ProjectError, match="automation points"):
+            song.automate("Bass", "volume_db", bad)
+    song.automate("Bass", "volume_db", [(0, 1e300), (4, -1e12)])
+    song.automate("Bass", "pan", [(-5, -9), (2, 9)])
+    song.automate("ddist", "Drive", [(0, -3), (1, 7)])
+    song._commit()
+    job = rd.compile_job(song.project, tmp_path / "7")
+    bass = job["project_tracks"][0]
+    volume = bass["automation"]["volume_db"]
+    assert (volume[0], volume[-1], len(volume)) == ([0.0, 24.0], [4.0, -100.0], 125)    # held to the fader's range
+    assert bass["automation"]["pan"] == [[0.0, -1.0], [2.0, 1.0]]
+    assert bass["chain"][0]["automation"] == {"Drive": [[0.0, 0.0], [1.0, 1.0]]}
+    song.automate("Bass", "pan", [(i / 100, 0.0) for i in range(rd.MAX_CURVE_POINTS + 1)])
+    with pytest.raises(ProjectError, match="automation points"):
+        rd.compile_job(song.project, tmp_path / "7")
+
+
 def test_automation_goes_with_what_it_automates_and_only_drives_real_parameters(tmp_path):
     d = fixture_song(tmp_path)
     r = agent.execute(d, 'song.automate("Bass", "volume_db", [(0, -6), (4, 0)])\nsong.automate("ddist", "Drive", [(0, 0.1)])')

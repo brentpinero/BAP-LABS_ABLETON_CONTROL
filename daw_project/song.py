@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import base64
 import hashlib
+import math
 from collections import Counter
 from pathlib import Path
 from typing import Any, Iterable, List, Optional
@@ -381,8 +382,16 @@ class Song:
         owner, project = self._automated(target), self._edit()
         for point in project.query("point", target=owner, param=param):
             project.remove(point["id"])
-        return [project.add("point", target=owner, param=param, time=float(time), value=float(value))
-                for time, value in points]
+        try:
+            curve = [(float(time), float(value)) for time, value in points]
+        except (OverflowError, TypeError, ValueError) as e:
+            raise ProjectError(f"automation points are (beat, value) numbers: {e}") from None
+        if not all(math.isfinite(number) for point in curve for number in point):
+            raise ProjectError("automation points must be finite numbers")
+        # ids that keep the order given: two points at one time are a step, and its direction is their order
+        stem = project._new_id("point")
+        return [project.add("point", id=f"{stem}_{n:05d}", target=owner, param=param, time=time, value=value)
+                for n, (time, value) in enumerate(curve)]
 
     def automation(self, target: str) -> dict:
         """A track's, send's, device's or "master"'s automation: {param: [(beat, value)]}."""

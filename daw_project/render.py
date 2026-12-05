@@ -39,6 +39,9 @@ HELPER = Path(os.environ.get("PLUGHOST_HELPER") or ROOT / "build/host_rs/Plughos
 PLUGIN_FIELDS = ("format", "bundle", "class_name", "au")
 BUS_MAKEUP_DB = 20.0 * math.log10(math.sqrt(2.0))      # undoes the -3 dB pan law at centre
 SILENT_DB = -100.0    # as low as a fader goes in automation
+LOUDEST_DB = 24.0     # and as high
+LATEST_BEAT = 1.0e7   # automation times are held inside this
+MAX_CURVE_POINTS = 20000
 TAIL_S = 2.0          # rendered past the last clip, for reverb and delay tails
 
 
@@ -52,10 +55,9 @@ def playable(device: dict) -> bool:
 def _db_ramp(points: list) -> list:
     """Points in dB with enough added between them that straight lines in the engine's fader
     scale stay within about 0.01 dB of straight lines in dB (a step of 1 dB is off by 0.006)."""
-    out = [[points[0][0], max(points[0][1], SILENT_DB)]] if points else []
+    out = [list(points[0])]
     for (t0, v0), (t1, v1) in zip(points, points[1:]):
-        v0, v1 = max(v0, SILENT_DB), max(v1, SILENT_DB)
-        steps = max(1, math.ceil(abs(v1 - v0)))
+        steps = 1 if t1 == t0 else max(1, math.ceil(abs(v1 - v0)))      # two points at one time are a step, not a ramp
         out += [[t0 + (t1 - t0) * i / steps, v0 + (v1 - v0) * i / steps] for i in range(1, steps + 1)]
     return out
 
@@ -73,8 +75,8 @@ def _chain(devices: list, directory: Path, automation=lambda device: {}) -> list
             slot["preset"] = str(blob_path(directory, device["state"]))
         if device.get("params"):
             slot["params"] = device["params"]                               # {title or "#id": 0..1}
-        if automation(device["id"]):
-            slot["automation"] = automation(device["id"])                   # {title or "#id": [[beat, 0..1]]}
+        if curves := automation(device["id"]):
+            slot["automation"] = curves                                     # {title or "#id": [[beat, 0..1]]}
         chain.append(slot)
     return chain
 
@@ -109,7 +111,12 @@ def compile_job(project: Project, directory: str | Path, seconds: Optional[float
         """The automation of one record: {param: [[beat, value], ...]} in time order."""
         found: dict = {}
         for point in children.get(("point", owner), []):                # already ordered by param, then time
-            found.setdefault(point["param"], []).append([point["time"], point["value"]])
+            # every value is brought into its parameter's range here, before anything reaches the engine
+            low, high = (SILENT_DB, LOUDEST_DB) if point["param"] in in_db else (-1.0, 1.0) if point["param"] == "pan" else (0.0, 1.0)
+            found.setdefault(point["param"], []).append([float(max(0.0, min(point["time"], LATEST_BEAT))),
+                                                         float(max(low, min(point["value"], high)))])
+        if any(len(points) > MAX_CURVE_POINTS for points in found.values()):
+            raise ProjectError(f"{owner}: more than {MAX_CURVE_POINTS} automation points on one parameter")
         return {param: _db_ramp(points) if param in in_db else points for param, points in found.items()}
     all_tracks = children.get(("track", None), [])
     by_id = {t["id"]: t for t in all_tracks}

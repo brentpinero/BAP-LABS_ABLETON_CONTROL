@@ -173,6 +173,7 @@ public:
     //==============================================================================
     void prepareToPlay (double sr, int block) override
     {
+        resendAutomation = true;    // the plugin may be a fresh one: it has none of the values sent so far
         closeRt();
         if (sr != openRate || block > openBlock)
             reopen (sr, block);
@@ -222,6 +223,9 @@ public:
         // latency the plugin reports (measured: a change landed exactly that late), so the
         // curves are read that far ahead.
         changes.clear();
+        if (resendAutomation.exchange (false))
+            for (auto& curve : curves)
+                curve.sent = -1.0;
         const auto audioPosition = t.sample_position + getLatencySamples();
         for (auto& curve : curves)
             for (int offset = 0; offset < n && changes.size() < changes.capacity(); offset += automationStep)
@@ -308,6 +312,7 @@ public:
                 double ms = -1;
                 const std::lock_guard<std::mutex> bridgeInUse (bridgeLock);
                 const int r = ph_recover_rt (bridge, &ms);
+                resendAutomation = true;                    // the recovered plugin is at its snapshot's values
                 const juce::ScopedLock sl (recoveryLock);
                 recoveries.add (juce::var (r == 0 ? ms : -1.0));
                 if (r != 0)
@@ -439,6 +444,7 @@ private:
     };
     static constexpr int automationStep = 64;
     std::vector<Curve> curves;      // set before playback; read on the audio thread
+    std::atomic<bool> resendAutomation { true };   // set when the plugin was (re)started: send every curve's value again
     std::vector<ph_param> changes, pieceChanges;
     std::vector<ph_midi> pieceEvents;
     juce::AudioBuffer<float> scratch { 2, 4096 };

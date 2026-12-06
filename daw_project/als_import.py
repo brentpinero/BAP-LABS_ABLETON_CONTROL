@@ -120,7 +120,8 @@ def _device_file(device: ET.Element) -> str:
 def stand_in(device: ET.Element, name: str) -> Optional[dict]:
     """{"kind", "params"} of the engine device that stands in for one of Live's, or None where
     there is none yet. The set stores real units (Hz, dB, linear gain), which carry straight over.
-    Not covered: Utility's mid/side balance and legacy gain, EQ Eight's left/right and mid/side modes."""
+    Not covered: Utility's mid/side balance and legacy gain, EQ Eight's left/right and mid/side modes
+    and its Live 8 shelf scaling."""
     if any(name.lower() == a or name.lower().startswith(a + " ") for a in ANALYSERS):     # the name, or "<name> 5.3.amxd"
         return {"kind": "passthrough", "params": {}}
     if device.tag == "StereoGain" and _v(device, "MidSideBalanceOn", "false") == "false" and _v(device, "LegacyMode", "false") == "false":
@@ -131,14 +132,18 @@ def stand_in(device: ET.Element, name: str) -> Optional[dict]:
             "bass_mono": _on(device, "BassMono"), "bass_mono_hz": _f(device, "BassMonoFrequency/Manual", 120.0),
             "balance": _f(device, "Balance/Manual", 0.0), "gain_db": round(20.0 * math.log10(max(_f(device, "Gain/Manual", 1.0), 1e-9)), 4),
             "mute": _on(device, "Mute"), "dc_filter": _on(device, "DcFilter")}}
-    if device.tag == "Eq8" and _v(device, "Mode", "0") == "0" and device.find("Bands.0/ParameterA") is not None:
+    if device.tag == "Eq8" and _v(device, "Mode", "0") == "0" and device.find("Bands.0/ParameterA") is not None \
+            and _v(device, "Live8ShelfScaleLegacyMode", "false") == "false":
         bands = []
         for band in (device.find(f"Bands.{i}/ParameterA") for i in range(8)):
             if band is not None and _on(band, "IsOn"):
                 bands.append({"type": EQ_TYPES[int(_f(band, "Mode/Manual", 3))], "hz": _f(band, "Freq/Manual", 1000.0),
                               "gain_db": _f(band, "Gain/Manual", 0.0), "q": _f(band, "Q/Manual", 0.7071)})
         return {"kind": "eq", "params": {"output_gain_db": _f(device, "GlobalGain/Manual", 0.0),
-                                         "scale": _f(device, "Scale/Manual", 1.0), "bands": bands}}
+                                         "scale": _f(device, "Scale/Manual", 1.0), "bands": bands,
+                                         "adaptive_q": _v(device, "AdaptiveQ", "false") == "true",
+                                         "adaptive_q_factor": _f(device, "AdaptiveQFactor", 1.12),
+                                         "adaptive_q_shelves": _v(device, "AdaptiveQAffectsShelves", "false") == "true"}}
     return None
 
 

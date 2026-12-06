@@ -4,6 +4,7 @@ sandbox clones are matched against.
 
     python daw_bench/device_match/capture_refs.py                 # every device in DEVICES
     python daw_bench/device_match/capture_refs.py "EQ Eight" Utility
+    python daw_bench/device_match/capture_refs.py --table         # only rebuild live_parameters.json from refs/
 
 Run it with Live open on an EMPTY, UNSAVED scratch set (it refuses anything else): it adds
 tracks, plays and records. Sound is muted at the master while it runs. Needs the Remote
@@ -36,35 +37,64 @@ TRACK_PREFIX = "DM "
 
 # What to move on each device. `base` and the sweeps are fractions of each parameter's range
 # (0 = its minimum, 1 = its maximum), so nothing here assumes Live's units; a name this Live
-# does not have is skipped and reported. `budget` caps the recordings per device.
-DEVICES = {
-    "Utility": {"focus": ["Gain", "Stereo Width", "Balance", "Mono", "Bass Mono", "Bass Freq", "Channel Mode",
+# does not have is skipped and reported. `budget` caps the recordings per device. An entry may
+# name its `device` to record the same one again around a different base, and may list `takes`
+# outright ({name: fraction, or the choice's number for a switch}) instead of a focus.
+def _eq_band_takes() -> list:
+    """Band 3 alone (the others sit at 0 dB and pass the sound untouched): every filter type at
+    several gains and Qs, with and without Adaptive Q, so each one's exact rule can be solved."""
+    g, q, f, kind, adaptive = "3 Gain A", "3 Q A", "3 Frequency A", "3 Filter Type A", "Adaptive Q"
+    takes = [{g: x} for x in (0.55, 0.6, 0.65, 0.7, 0.9, 1.0, 0.4, 0.1)]                        # bell: +1.5 to +15, -3, -12 dB
+    takes += [{g: 0.9, q: 0.15}, {g: 0.9, q: 0.7}, {g: 0.6, q: 0.7}, {g: 0.9, adaptive: 0}, {g: 0.9, f: 0.9}, {g: 0.9, f: 0.97}]
+    for shelf in (2, 5):
+        takes += [{kind: shelf, g: 0.9}, {kind: shelf, g: 0.9, q: 0.5}, {kind: shelf, g: 0.2, q: 0.7}]
+    takes += [{kind: 2, g: 0.2}, {kind: 2, g: 0.9, q: 0.15}, {kind: 2, g: 0.9, q: 0.85}, {kind: 2, g: 0.6, q: 0.5},
+              {kind: 2, g: 0.9, q: 0.5, adaptive: 0}]
+    for cut in (1, 0, 6, 7, 4):                                                                  # high and low cuts, notch
+        takes += [{kind: cut}, {kind: cut, q: 0.15}, {kind: cut, q: 0.7}]
+    takes += [{kind: 1, q: 0.5}, {kind: 0, q: 0.5}, {kind: 1, q: 0.7, adaptive: 0}, {kind: 6, f: 0.9}, {kind: 7, f: 0.9}]
+    return takes
+
+
+DEVICES = {     # names as Live 12.4 shows them (read on 2026-12-06)
+    "Utility": {"focus": ["Output", "Stereo Width", "Balance", "Mono", "Bass Mono", "Bass Freq", "Channel Mode",
                           "Left Inv", "DC Filter"]},
     "EQ Eight": {"base": {"1 Gain A": 0.8, "2 Gain A": 0.25, "3 Gain A": 0.7},
-                 "focus": ["1 Filter Type A", "1 Frequency A", "1 Resonance A", "2 Frequency A", "2 Resonance A",
-                           "2 Filter Type A", "3 Frequency A", "4 Filter Type A", "4 Frequency A", "4 Gain A",
-                           "Output Gain", "Scale", "Adaptive Q"], "budget": 28},
-    "Compressor": {"base": {"Threshold": 0.45, "Ratio": 0.3},
+                 "focus": ["1 Filter Type A", "1 Frequency A", "1 Q A", "2 Frequency A", "2 Q A", "3 Frequency A",
+                           "4 Frequency A", "4 Gain A", "Output", "Scale", "Adaptive Q"], "budget": 30},
+    "EQ Eight bands": {"device": "EQ Eight", "takes": _eq_band_takes()},
+    "Compressor": {"base": {"Threshold": 0.45},             # the ratio stays at its 4:1
                    "focus": ["Threshold", "Ratio", "Attack", "Release", "Knee", "Model", "Env Mode", "Makeup",
-                             "Auto Release On/Off", "LookAhead", "Dry/Wet", "Output Gain", "Expansion Ratio"],
+                             "Auto Release On/Off", "LookAhead", "Dry/Wet", "Output", "Expansion Ratio"],
                    "budget": 24},
     "Glue Compressor": {"base": {"Threshold": 0.4},
-                        "focus": ["Threshold", "Ratio", "Attack", "Release", "Makeup", "Range", "Dry/Wet", "Peak Clip In"]},
+                        "focus": ["Threshold", "Ratio", "Attack", "Release", "Output", "Range", "Dry/Wet", "Peak Clip In"],
+                        "budget": 20},
     "Saturator": {"base": {"Drive": 0.6},
                   "focus": ["Drive", "Type", "Color On", "Output", "Dry/Wet", "Post Clip Mode", "Pre Dc Filter"],
                   "budget": 20},
-    "Multiband Dynamics": {"focus": ["Amount", "Above Threshold (Low)", "Above Threshold (Mid)", "Above Threshold (High)",
+    # as loaded its ratios are 1:1 and it does nothing, so the base moves them
+    "Multiband Dynamics": {"base": {"Above Ratio (Low)": 0.7, "Above Ratio (Mid)": 0.7, "Above Ratio (High)": 0.7},
+                           "focus": ["Amount", "Above Threshold (Low)", "Above Threshold (Mid)", "Above Threshold (High)",
                                      "Above Ratio (Mid)", "Below Threshold (Mid)", "Below Ratio (Mid)", "Low-Mid Crossover",
-                                     "Mid-High Crossover", "Time Scaling", "Soft Knee On/Off", "Peak/RMS Mode"]},
-    "Auto Filter": {"focus": ["Frequency", "Resonance", "Type", "Slope", "Circuit", "Drive", "Morph", "Output", "Dry/Wet"]},
-    "Reverb": {"focus": ["Decay Time", "Room Size", "Predelay", "Dry/Wet", "Diffusion", "Stereo Image", "HiFilter Freq",
-                         "Reflect Level", "Diffuse Level", "Density", "Chorus On"]},
-    "Echo": {"focus": ["L Division", "Feedback", "Dry Wet", "Filter On", "HP Freq", "LP Freq", "Reverb Level",
-                       "Stereo Width", "Channel Mode", "Input Gain"]},
-    "Amp": {"focus": ["Amp Type", "Gain", "Bass", "Middle", "Treble", "Presence", "Volume", "Dual Mono", "Dry/Wet"],
-            "budget": 20},
-    "Roar": {"focus": ["Drive", "Shaper 1 Type", "Shaper 1 Amt", "Shaper 1 Bias", "Tone Amt", "Tone Freq", "Flt 1 On",
-                       "Flt 1 Freq", "Fb Amt", "Blend"], "budget": 24},
+                                     "Mid-High Crossover", "Time Scaling", "Soft Knee On/Off", "Peak/RMS Mode"],
+                           "budget": 22},
+    "Auto Filter": {"base": {"Frequency": 0.5},
+                    "focus": ["Frequency", "Resonance", "Filter Type", "Filter Slope", "Circuit", "Drive", "Filter Morph",
+                              "Output", "Dry/Wet"], "budget": 22},
+    "Reverb": {"focus": ["Decay Time", "Room Size", "Predelay", "Dry/Wet", "Diffusion", "Stereo Image", "Diff. Hi Freq",
+                         "Input Freq", "Reflect Level", "Diffuse Level", "Density", "Chorus On"], "budget": 22},
+    "Echo": {"focus": ["L Synced", "Feedback", "Dry Wet", "Filter On", "HP Freq", "LP Freq", "Reverb Level",
+                       "Stereo Width", "Channel Mode", "Input Gain", "L Sync Mode"], "budget": 20},
+    "Amp": {"focus": ["Amp Type", "Input Gain", "Bass", "Middle", "Treble", "Presence", "Volume", "Dual Mono", "Dry/Wet"],
+            "budget": 22},
+    "Roar": {"base": {"Drive": 0.5, "Shaper 1 Amt": 0.5},
+             "focus": ["Drive", "Shaper 1 Type", "Shaper 1 Amt", "Shaper 1 Bias", "Tone Amt", "Tone Freq", "Flt 1 On",
+                       "Flt 1 Freq", "Feedback", "Blend", "Comp Amt", "Dry/Wet"], "budget": 24},
+    "Utility bass mono": {"device": "Utility", "base": {"Bass Mono": 1.0}, "focus": ["Bass Freq", "Stereo Width", "Output"],
+                          "budget": 8},
+    "Grain Delay": {"focus": ["Frequency", "Pitch", "Spray", "Random", "Feedback", "DryWet", "Beat Delay"], "budget": 12},
+    "Filter Delay": {"focus": ["1 Filter Freq", "1 Feedback", "2 Filter Freq", "2 Feedback", "3 Feedback", "Dry"], "budget": 12},
 }
 
 
@@ -77,7 +107,8 @@ def settings_for(parameters: list, spec: dict) -> tuple[list, list]:
     device as loaded. `parameters` is get_parameter_displays()["params"]. Also returns the
     names in the spec this Live does not have."""
     by_name = {p["name"]: p for p in parameters}
-    missing = [n for n in list(spec.get("base", {})) + spec["focus"] if n not in by_name]
+    named = list(spec.get("base", {})) + spec.get("focus", []) + [n for take in spec.get("takes", ()) for n in take]
+    missing = sorted({n for n in named if n not in by_name})
 
     def at(name: str, fraction: float) -> float:
         p = by_name[name]
@@ -85,13 +116,16 @@ def settings_for(parameters: list, spec: dict) -> tuple[list, list]:
         return float(round(value)) if p["quantized"] else value
 
     base = {n: at(n, f) for n, f in spec.get("base", {}).items() if n in by_name}
+    if "takes" in spec:
+        return [{}] + [dict(base, **{n: float(v) if by_name[n]["quantized"] else at(n, v) for n, v in take.items() if n in by_name})
+                       for take in spec["takes"]], missing
     moves = []                                              # one list of values per focus parameter
-    for name in spec["focus"]:
+    for name in spec.get("focus", ()):
         if name not in by_name:
             continue
         p, now = by_name[name], base.get(name, by_name[name]["value"])
         if p["quantized"]:
-            values = [float(v) for v in range(int(p["min"]), int(p["max"]) + 1)][:6]
+            values = [float(v) for v in range(int(p["min"]), int(p["max"]) + 1)][:8]
         else:
             values = [at(name, 0.15), at(name, 0.85)]
         moves.append([(name, v) for v in values if abs(v - now) > 1e-9])
@@ -110,7 +144,7 @@ def require_scratch_set(client) -> None:
     if path and "scratch" not in Path(path).name.lower():
         raise NotScratch("the open set is a saved project; open a new empty set (or one named 'scratch')")
     clips = sum(len(t.get("clips", ())) for t in snap["tracks"])
-    if snap["track_count"] > 12 or clips > 0:
+    if snap["track_count"] > 40 or clips > 0:               # a template full of empty tracks is fine
         raise NotScratch(f"the open set has {snap['track_count']} tracks and {clips} clips; use an empty one")
 
 
@@ -168,8 +202,26 @@ def capture_device(client, device: str, spec: dict, signal: Path, out: Path, log
     return {"device": device, "settings": len(settings), "recorded": done, "missing": missing}
 
 
+def parameter_table() -> Path:
+    """Gathers what Live said about every device's parameters (refs/*/parameters.json) into the
+    one committed file: names, ranges, choices, and the text shown along each range (the units)."""
+    table = {}
+    for file in sorted(REFS.glob("*/parameters.json")):
+        d = json.loads(file.read_text())
+        table[d["device"]] = {"class_name": d["class_name"], "params": [
+            {k: p[k] for k in ("name", "value", "min", "max", "default", "quantized", "display", "items", "points") if k in p}
+            for p in d["params"]]}
+    out = HERE / "live_parameters.json"
+    out.write_text(json.dumps(table, separators=(",", ":")))
+    return out
+
+
 def main(argv: list) -> int:
     from live_client import LiveClient
+
+    if argv == ["--table"]:
+        print(parameter_table())
+        return 0
 
     wanted = argv or list(DEVICES)
     unknown = [d for d in wanted if d not in DEVICES]
@@ -184,12 +236,13 @@ def main(argv: list) -> int:
         report = []
         try:
             for device in wanted:
-                report.append(capture_device(client, device, DEVICES[device], signal,
+                report.append(capture_device(client, DEVICES[device].get("device", device), DEVICES[device], signal,
                                              REFS / device.lower().replace(" ", "_")))
         finally:
             _delete_tracks(client)
             client.send("set_master_volume", {"volume": master})
     (REFS / "capture_report.json").write_text(json.dumps(report, indent=1))
+    parameter_table()
     short = [r for r in report if r["recorded"] < r["settings"]]
     print(f"done: {sum(r['recorded'] for r in report)} recordings of {len(report)} devices in {REFS}"
           + (f"; incomplete: {[r['device'] for r in short]}" if short else ""))

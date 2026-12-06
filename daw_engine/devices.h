@@ -110,9 +110,37 @@ struct Passthrough : Dsp
 };
 
 //==============================================================================
+// A first-order high-pass with unity gain at the top, for two channels.
+struct OnePoleHighPass
+{
+    static OnePoleHighPass at (double rate, double hz)
+    {
+        OnePoleHighPass f;
+        const double t = std::tan (pi * hz / rate);
+        f.r = (1.0 - t) / (1.0 + t);
+        f.g = 0.5 * (1.0 + f.r);
+        return f;
+    }
+
+    double tick (double x, int channel)
+    {
+        const double y = g * (x - x1[channel]) + r * y1[channel];
+        x1[channel] = x;
+        y1[channel] = y;
+        return y;
+    }
+
+    double g = 1, r = 0, x1[2] = { 0, 0 }, y1[2] = { 0, 0 };
+};
+
+//==============================================================================
 // params: channel_mode "stereo" | "left" | "right" | "swap", invert_left, invert_right,
 //         width (1 = unchanged, 0 = mono), mono, bass_mono, bass_mono_hz, balance (-1..1),
 //         gain_db, dc_filter, mute.  Applied in that order.
+// Fitted to recordings of Live 12.4's Utility (2026-12-06): width scales the side signal only;
+// balance is a sine/cosine law that is 0 dB at centre and +3 dB at the ends; bass mono is a
+// third-order Butterworth high-pass on the side signal; the DC filter is two first-order
+// high-passes at 5 Hz.
 struct Utility : Dsp
 {
     enum class Mode { stereo, left, right, swap, unknown };
@@ -132,10 +160,12 @@ struct Utility : Dsp
           gain (flag (p, "mute", false) ? 0.0 : gainOf (number (p, "gain_db", 0.0)))
     {
         const double balance = juce::jlimit (-1.0, 1.0, number (p, "balance", 0.0));
-        leftGain = balance > 0 ? 1.0 - balance : 1.0;        // the side turned away from fades out
-        rightGain = balance < 0 ? 1.0 + balance : 1.0;
-        sideHighPass = Biquad::highPass (rate, juce::jlimit (20.0, rate * 0.45, number (p, "bass_mono_hz", 120.0)), 0.7071);
-        dcCoeff = std::exp (-2 * pi * 5.0 / rate);           // one pole at 5 Hz
+        leftGain = std::sqrt (2.0) * std::cos ((balance + 1.0) * pi / 4.0);
+        rightGain = std::sqrt (2.0) * std::sin ((balance + 1.0) * pi / 4.0);
+        const double bassHz = juce::jlimit (20.0, rate * 0.45, number (p, "bass_mono_hz", 120.0));
+        sideHighPass = Biquad::highPass (rate, bassHz, 1.0);          // with the one-pole: third-order Butterworth
+        sideOnePole = OnePoleHighPass::at (rate, bassHz);
+        dcA = dcB = OnePoleHighPass::at (rate, 5.0);
     }
 
     void process (float* left, float* right, int n) override
@@ -150,15 +180,13 @@ struct Utility : Dsp
             if (invertRight)  r = -r;
             double mid = 0.5 * (l + r), side = mono ? 0.0 : 0.5 * (l - r) * width;
             if (bassMono)
-                side = sideHighPass.tick (side, 0);
+                side = sideOnePole.tick (sideHighPass.tick (side, 0), 0);
             l = (mid + side) * leftGain * gain;
             r = (mid - side) * rightGain * gain;
             if (dcFilter)
             {
-                const double xl = l, xr = r;
-                l = dcY[0] = xl - dcX[0] + dcCoeff * dcY[0];
-                r = dcY[1] = xr - dcX[1] + dcCoeff * dcY[1];
-                dcX[0] = xl; dcX[1] = xr;
+                l = dcB.tick (dcA.tick (l, 0), 0);
+                r = dcB.tick (dcA.tick (r, 1), 1);
             }
             left[i] = (float) l;
             right[i] = (float) r;
@@ -168,19 +196,27 @@ struct Utility : Dsp
     const Mode mode;
     const bool invertLeft, invertRight, mono, bassMono, dcFilter;
     const double width, gain;
-    double leftGain = 1, rightGain = 1, dcCoeff = 0, dcX[2] = { 0, 0 }, dcY[2] = { 0, 0 };
+    double leftGain = 1, rightGain = 1;
     Biquad sideHighPass;
+    OnePoleHighPass sideOnePole, dcA, dcB;
 };
 
 //==============================================================================
-// params: bands [{type, hz, gain_db, q, on}], output_gain_db, scale (multiplies every band's gain).
+// params: bands [{type, hz, gain_db, q, on}], output_gain_db, scale (multiplies every band's gain),
+//         adaptive_q, adaptive_q_factor (1.12), adaptive_q_shelves.
 // Types: bell, lowshelf, highshelf, notch, lowcut12, highcut12, lowcut48, highcut48.
+// Fitted to recordings of Live 12.4's EQ Eight (2026-12-06): its filters are the cookbook ones,
+// and Adaptive Q multiplies a bell's Q by factor^(|gain in dB| - 6), boost and cut alike.
 struct Eq : Dsp
 {
     Eq (double rate, const juce::var& p) : output (gainOf (number (p, "output_gain_db", 0.0)))
     {
-        const double scale = number (p, "scale", 1.0);
-        static constexpr double steep[4] = { 0.5098, 0.6013, 0.9000, 2.5629 };   // an 8th-order Butterworth's sections
+        const double scale = number (p, "scale", 1.0), factor = number (p, "adaptive_q_factor", 1.12);
+        const bool adaptive = flag (p, "adaptive_q", false), shelvesToo = adaptive && flag (p, "adaptive_q_shelves", false);
+        auto adapted = [factor] (double q, double db) { return q * std::pow (factor, std::abs (db) - 6.0); };
+        double steep[4];                                     // an 8th-order Butterworth's sections
+        for (int s = 0; s < 4; ++s)
+            steep[s] = 0.5 / std::cos (pi * (2 * s + 1) / 16.0);
         if (auto* bands = p["bands"].getArray())
             for (auto& band : *bands)
             {
@@ -189,9 +225,10 @@ struct Eq : Dsp
                 const auto type = text (band, "type", "bell");
                 const double hz = juce::jlimit (10.0, rate * 0.49, number (band, "hz", 1000.0));
                 const double q = juce::jmax (0.05, number (band, "q", 0.7071)), db = number (band, "gain_db", 0.0) * scale;
-                if (type == "bell")            sections.push_back (Biquad::bell (rate, hz, q, db));
-                else if (type == "lowshelf")   sections.push_back (Biquad::lowShelf (rate, hz, q, db));
-                else if (type == "highshelf")  sections.push_back (Biquad::highShelf (rate, hz, q, db));
+                const double shelfQ = shelvesToo ? adapted (q, db) : q;
+                if (type == "bell")            sections.push_back (Biquad::bell (rate, hz, adaptive ? adapted (q, db) : q, db));
+                else if (type == "lowshelf")   sections.push_back (Biquad::lowShelf (rate, hz, shelfQ, db));
+                else if (type == "highshelf")  sections.push_back (Biquad::highShelf (rate, hz, shelfQ, db));
                 else if (type == "notch")      sections.push_back (Biquad::notch (rate, hz, q));
                 else if (type == "lowcut12")   sections.push_back (Biquad::highPass (rate, hz, q));
                 else if (type == "highcut12")  sections.push_back (Biquad::lowPass (rate, hz, q));

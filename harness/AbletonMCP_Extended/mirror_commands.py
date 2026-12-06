@@ -201,22 +201,54 @@ def probe_api(ctx, params):
 
 
 # ---- adding to the set -------------------------------------------------------------------------
-def _keeping_selection(ctx, params, work):
-    """Runs `work()` and puts the selected track and detail clip back as they were."""
-    if not params.get("keep_selection", True):
+_busy = [False]                # inside another command's undo step and selection watch
+
+
+def _quietly(ctx, params, work):
+    """Runs `work()` as one step of Live's undo (where Live has undo steps) and leaves the user's
+    selected track, detail clip and armed tracks as they were. Live moves the selection to a
+    track that got a device, and arms it, a moment AFTER the call (measured on 12.4), so the
+    same tidy-up runs again on the next ticks. Inside a batch only the batch does this."""
+    if _busy[0]:
         return work()
-    view = ctx._song.view
+    song = ctx._song
+    view = song.view
+    keep = params.get("keep_selection", True)
+    step = params.get("undo_step", True) and hasattr(song, "begin_undo_step")
+    before = list(song.tracks)
     track, clip = _get(view, "selected_track"), _get(view, "detail_clip")
-    try:
-        return work()
-    finally:
+    armed = [t for t in before if _get(t, "arm", False)]
+    target = params.get("track_index")
+    target = before[target] if isinstance(target, int) and 0 <= target < len(before) else None
+
+    def tidy(later=False):
         try:
-            if track is not None and _get(view, "selected_track") != track:
+            now = _get(view, "selected_track")
+            ours = now not in before or now == target       # later: only undo a move this command caused
+            if track is not None and now != track and (ours or not later):
                 view.selected_track = track
             if clip is not None and _get(view, "detail_clip") != clip:
                 view.detail_clip = clip
+            for t in song.tracks:
+                if _get(t, "can_be_armed", False) and _get(t, "arm", False) and t not in armed:
+                    t.arm = False
         except Exception:
             pass                                    # the selected thing was deleted by the work
+
+    _busy[0] = True
+    if step:
+        song.begin_undo_step()
+    try:
+        return work()
+    finally:
+        if keep:
+            tidy()
+        if step:
+            song.end_undo_step()
+        _busy[0] = False
+        if keep and hasattr(ctx, "schedule_message"):
+            for ticks in (1, 3):
+                ctx.schedule_message(ticks, lambda: tidy(True))
 
 
 def _describe(song, index):
@@ -240,7 +272,7 @@ def create_track(ctx, params):
         if _get(track, "can_be_armed", False) and _get(track, "arm", False):
             track.arm = False                      # tracks made by the API come out armed
         return _describe(song, at)
-    return _keeping_selection(ctx, params, work)
+    return _quietly(ctx, params, work)
 
 
 def duplicate_track(ctx, params):
@@ -253,7 +285,7 @@ def duplicate_track(ctx, params):
         if "name" in params:
             track.name = params["name"]
         return _describe(song, index + 1)
-    return _keeping_selection(ctx, params, work)
+    return _quietly(ctx, params, work)
 
 
 def insert_device(ctx, params):
@@ -267,7 +299,7 @@ def insert_device(ctx, params):
         except TypeError:
             track.insert_device(params["name"])
         return {"devices": [d.name for d in track.devices]}
-    return _keeping_selection(ctx, params, work)
+    return _quietly(ctx, params, work)
 
 
 def fill_track(ctx, params):
@@ -299,7 +331,7 @@ def fill_track(ctx, params):
                     for n in spec["notes"]))
                 notes += len(spec["notes"])
         return {"name": track.name, "clips": len(params.get("clips", ())), "notes": notes}
-    return _keeping_selection(ctx, params, work)
+    return _quietly(ctx, params, work)
 
 
 def undo(ctx, params):
@@ -317,9 +349,6 @@ def show_message(ctx, params):
 def batch(ctx, params):
     """Several of these commands in one go and, where Live allows, one undo step.
     {"commands": [{"type", "params"}]}; stops at the first failure and says which."""
-    song = ctx._song
-    step = params.get("undo_step", True) and hasattr(song, "begin_undo_step")
-
     def work():
         results = []
         for n, command in enumerate(params.get("commands", ())):
@@ -331,14 +360,8 @@ def batch(ctx, params):
             except Exception as e:
                 raise RuntimeError("command %d (%s): %s" % (n, command.get("type"), e or type(e).__name__))
         return results
-
-    if step:
-        song.begin_undo_step()
-    try:
-        return {"results": _keeping_selection(ctx, params, work), "undo_step": bool(step)}
-    finally:
-        if step:
-            song.end_undo_step()
+    step = params.get("undo_step", True) and hasattr(ctx._song, "begin_undo_step")
+    return {"results": _quietly(ctx, params, work), "undo_step": bool(step)}
 
 
 READS = {"get_set_snapshot": get_set_snapshot, "get_user_state": get_user_state,

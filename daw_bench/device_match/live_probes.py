@@ -49,7 +49,7 @@ def run(client) -> dict:
 def _probe(client) -> dict:
     out = {"api": client.send("probe_api")}
     snap = client.send("get_set_snapshot", {"params": "none"})
-    group = next((t for t in snap["tracks"] if t["kind"] == "group"), None)
+    group = next((t for t in reversed(snap["tracks"]) if t["kind"] == "group"), None)   # the last one: the one just made
     out["file_path"] = {"found": bool(out["api"]["file_path"]),
                         "note": "an unsaved scratch set has no path; save it as 'scratch' and rerun to confirm"
                         if not out["api"]["file_path"] else "ok"}

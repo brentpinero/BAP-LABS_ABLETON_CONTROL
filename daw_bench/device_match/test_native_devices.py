@@ -67,7 +67,8 @@ def test_utility_does_what_each_setting_says(dry):
     assert match.null_dbfs(got("swap", channel_mode="swap"), audio[:, ::-1]) < -120
     assert match.null_dbfs(got("left", channel_mode="left"), np.stack([left, left], axis=1)) < -120
     assert match.null_dbfs(got("invert", invert_left=True), np.stack([-left, right], axis=1)) < -120
-    assert match.null_dbfs(got("balance", balance=1.0), np.stack([left * 0, right], axis=1)) < -120
+    hard_right = np.stack([left * 0, right * np.sqrt(2)], axis=1)       # Live's law: 0 dB at centre, +3 dB at the ends
+    assert match.null_dbfs(got("balance", balance=1.0), hard_right) < -120
     sides = signals.cut(got("wide", width=2.0), "sides")[:signals.RATE]     # left-only noise: mid = side
     assert np.sqrt(np.mean(sides[:, 0] ** 2)) / np.sqrt(np.mean(sides[:, 1] ** 2)) == pytest.approx(3.0, rel=1e-3)
 

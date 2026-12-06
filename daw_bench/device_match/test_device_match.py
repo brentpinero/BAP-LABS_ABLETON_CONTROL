@@ -70,12 +70,30 @@ def test_settings_respect_the_budget():
     assert len(settings) == 4 and settings[0] == {}
 
 
-def test_every_device_spec_names_real_parameters():
+def test_every_device_spec_names_parameters_live_has():
     import json
-    maps = HERE.parent.parent / "harness" / "plugin_parameter_maps" / "ableton"
+    table = json.loads((HERE / "live_parameters.json").read_text())       # read from Live 12.4 by capture_refs
     for device, spec in cr.DEVICES.items():
-        known = {p["name"] for p in json.loads((maps / f"ableton_{device.lower().replace(' ', '_')}.json").read_text())["parameters"]}
-        assert not [n for n in list(spec.get("base", {})) + spec["focus"] if n not in known], device
+        known = {p["name"] for p in table[spec.get("device", device)]["params"]}
+        assert cr.settings_for(table[spec.get("device", device)]["params"], spec)[1] == [], device
+
+
+def test_a_spec_can_list_its_takes_outright():
+    settings, missing = cr.settings_for(PARAMS, {"takes": [{"Threshold": 0.5, "Model": 2}, {"Nope": 1}]})
+    assert settings == [{}, {"Threshold": 0.5, "Model": 2.0}, {}] and missing == ["Nope"]
+
+
+def test_live_display_text_becomes_numbers():
+    import match
+    assert [match.unit(t) for t in ("9.0 %", "70.6 Hz", "1.23 kHz", "-17.5 dB", "-inf dB", "0.71", "C", "35L", "50R")] == \
+        [pytest.approx(0.09), 70.6, 1230.0, -17.5, -200.0, 0.71, 0.0, -0.7, 1.0]
+    shown = {"Channel Mode": [3.0, "Swap"], "Left Inv": [1.0, "On"], "Right Inv": [0.0, "Off"], "Stereo Width": [1.7, "289 %"],
+             "Mono": [0.0, "Off"], "Bass Mono": [1.0, "On"], "Bass Freq": [0.5, "158 Hz"], "Balance": [-0.7, "35L"],
+             "Output": [0.25, "8.75 dB"], "Mute": [0.0, "Off"], "DC Filter": [1.0, "On"]}
+    assert match.utility_from_live(shown) == {
+        "channel_mode": "swap", "invert_left": True, "invert_right": False, "width": 2.89, "mono": False, "bass_mono": True,
+        "bass_mono_hz": 158.0, "balance": -0.7, "gain_db": 8.75, "mute": False, "dc_filter": True}
+    assert match.utility_from_live(dict(shown, Output=[-0.7, "-26.4 dB"]))["gain_db"] == -26.4       # below -17.5 dB: the text
 
 
 # ---- the probes, against a stand-in for Live --------------------------------------------------

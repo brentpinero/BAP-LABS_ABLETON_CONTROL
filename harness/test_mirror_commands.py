@@ -119,6 +119,9 @@ class Ctx:
     def show_message(self, text):
         self.messages.append(text)
 
+    def schedule_message(self, ticks, callback):             # Live runs these on later ticks; tests run them by hand
+        self.later = getattr(self, "later", []) + [callback]
+
     def _resolve_track(self, ref):
         return self._song.tracks[ref]
 
@@ -169,6 +172,33 @@ def test_created_tracks_are_disarmed_and_the_selection_is_put_back():
     ctx = Ctx()
     mc.create_track(ctx, {"index": 2, "keep_selection": False})
     assert ctx._song.view.selected_track.name == "MIDI"      # what Live does when left alone
+
+
+def test_a_selection_live_moves_after_the_call_is_put_back_on_the_next_tick():
+    ctx = Ctx()
+    song = ctx._song
+    was, target = song.view.selected_track, song.tracks[2]
+    target.insert_device = lambda name, index=None: None
+    mc.insert_device(ctx, {"track_index": 2, "name": "EQ Eight"})
+    song.view.selected_track, target.arm = target, True     # what Live 12.4 does a moment after a device lands
+    for callback in ctx.later:
+        callback()
+    assert song.view.selected_track is was and target.arm is False
+    other = song.tracks[1]
+    song.view.selected_track = other                         # the user clicking elsewhere is left alone
+    for callback in ctx.later:
+        callback()
+    assert song.view.selected_track is other
+
+
+def test_every_write_is_one_undo_step():
+    ctx = Ctx()
+    steps = []
+    ctx._song.begin_undo_step, ctx._song.end_undo_step = lambda: steps.append("begin"), lambda: steps.append("end")
+    mc.create_track(ctx, {"index": -1, "name": "one"})
+    assert steps == ["begin", "end"]
+    mc.batch(ctx, {"commands": [{"type": "create_track", "params": {"index": -1}}, {"type": "create_track", "params": {"index": -1}}]})
+    assert steps == ["begin", "end"] * 2                     # the batch, not each command inside it
 
 
 def test_duplicate_lands_in_the_same_group():

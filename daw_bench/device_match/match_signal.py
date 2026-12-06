@@ -1,7 +1,7 @@
 """
-signals.py — the test signal every device is measured with, in Live and in the clone.
+match_signal.py — the test signal every device is measured with, in Live and in the clone.
 
-    python daw_bench/device_match/signals.py out.wav
+    python daw_bench/device_match/match_signal.py out.wav
 
 One 34 s stereo file at 48 kHz, the same every time (seeded). SECTIONS names each part and
 where it sits, so a measurement can cut out the part it needs:

@@ -27,7 +27,7 @@ HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 sys.path.insert(0, str(HERE.parent.parent / "harness"))
 
-import signals  # noqa: E402
+import match_signal as signals  # noqa: E402
 
 REFS = HERE / "refs"
 PER_PASS = 12                       # devices recorded at once (one more track carries the dry signal)

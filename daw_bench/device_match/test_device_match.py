@@ -17,7 +17,7 @@ sys.path.insert(0, str(HERE.parent.parent / "harness"))
 
 import capture_refs as cr  # noqa: E402
 import live_probes as lp  # noqa: E402
-import signals  # noqa: E402
+import match_signal as signals  # noqa: E402
 import test_mirror_commands as fake  # noqa: E402
 
 

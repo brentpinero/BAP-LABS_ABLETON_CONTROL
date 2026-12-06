@@ -337,7 +337,11 @@ class Song:
 
     def add_device(self, track: str, plugin: str, params: Optional[dict] = None, preset_file: Optional[str] = None,
                    index: Optional[int] = None) -> str:
-        """Add a plugin (name from plugins(), or a .vst3 path) to a track's chain, with optional params {title: 0..1} and a native preset file; returns the device id."""
+        """Add a plugin (name from plugins(), or a .vst3 path) to a track's chain, with params {title: 0..1} and a preset file; returns the device id. "builtin:eq" / "builtin:utility" add the engine's own devices (params in real units)."""
+        if plugin.startswith("builtin:"):
+            tid = self.find(track)
+            return self._edit().add("device", track=tid, plugin={"format": "native", "kind": plugin.split(":", 1)[1]},
+                                    params=dict(params or {}), **self._order_at("device", index, track=tid))
         if plugin.endswith(".vst3"):
             bundle = plugin
         else:

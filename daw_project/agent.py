@@ -140,7 +140,7 @@ def _check_bundle(plugin: dict) -> None:
 
 def _check_bundles(devices: List[dict]) -> None:
     for device in devices:
-        if rd.playable(device):                            # placeholders never reach the engine
+        if rd.playable(device) and not rd.native(device):  # placeholders never reach the engine
             _check_bundle(device["plugin"])
 
 

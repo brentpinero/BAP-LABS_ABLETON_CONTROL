@@ -7,6 +7,8 @@
       HeadlessUI         lets Tracktion render without a GUI
       buildProjectTracks builds an edit from a compiled native project (daw_project/render.py)
 
+    The engine's own devices (no plugin behind them) are in devices.h.
+
     Included by daw_engine.cpp (the engine) and by the bridge benchmark
     (daw_bench/plughost_bridge/bridge_probe). The C ABI it wraps is
     daw_bench/plughost_bridge/plughost_bridge.h (Rust, libplughost_bridge.a).
@@ -24,6 +26,8 @@
 
 namespace te = tracktion;
 using Clock = std::chrono::steady_clock;
+
+#include "devices.h"
 
 //==============================================================================
 // A JUCE plugin instance whose processing runs in a plughost helper process.
@@ -644,6 +648,48 @@ static bool addBridgedChain (te::Edit& edit, te::PluginList& list, const juce::v
     return true;
 }
 
+// Adds a device chain at `index` of a plugin list. A slot {"native": kind, "params"} is one of
+// the engine's own devices (devices.h) and becomes a plugin of its own; every run of hosted
+// plugins between them becomes one bridged plugin.
+static bool addChain (te::Edit& edit, te::PluginList& list, const juce::var& slots, int index,
+                      const juce::String& where, bool realtime)
+{
+    auto* chain = slots.getArray();
+    if (chain == nullptr)
+        return true;
+    juce::Array<juce::var> hosted;
+    auto flush = [&]
+    {
+        if (hosted.isEmpty())
+            return true;
+        const bool ok = addBridgedChain (edit, list, juce::var (hosted), index, where, realtime);
+        index += index >= 0 ? 1 : 0;
+        hosted.clear();
+        return ok;
+    };
+    for (auto& slot : *chain)
+    {
+        if (! slot.hasProperty ("native"))
+        {
+            hosted.add (slot);
+            continue;
+        }
+        if (! flush())
+            return false;
+        const auto kind = slot["native"].toString();
+        if (const auto wrong = native::problem (kind, slot["params"]); wrong.isNotEmpty())
+            return std::cerr << where << ": " << wrong << "\n", false;
+        auto plugin = edit.getPluginCache().createNewPlugin (native::NativeDevice::xmlTypeName, {});
+        if (plugin == nullptr)
+            return std::cerr << where << ": this engine has no built-in devices\n", false;
+        plugin->state.setProperty ("kind", kind, nullptr);
+        plugin->state.setProperty ("params", juce::JSON::toString (slot["params"], true), nullptr);
+        list.insertPlugin (plugin, index, nullptr);
+        index += index >= 0 ? 1 : 0;
+    }
+    return flush();
+}
+
 // Writes automation points [[beat, value]] into a Tracktion parameter's curve, each value
 // through `toParameter` (a volume in dB becomes a fader position).
 template <typename ToParameter>
@@ -659,7 +705,8 @@ static void addAutomation (te::Edit& edit, te::AutomatableParameter& parameter, 
 //   [{"kind": "audio" | "group" | "return", "parent": index of its group or -1,
 //     "volume_db", "makeup_db"?, "pan", "mute", "prefader"?, "automation"?: {"volume_db", "pan": [[beat, value]]},
 //     "sends": [{"to": index of a return, "level_db", "automation"?: [[beat, dB]]}],
-//     "chain": [{"bundle", "class_name"?, "preset"?, "params"?, "automation"?: {title or "#id": [[beat, 0..1]]}}],
+//     "chain": [{"bundle", "class_name"?, "preset"?, "params"?, "automation"?: {title or "#id": [[beat, 0..1]]}}
+//               | {"native": kind, "params": {name: value in real units}}],
 //     "clips": [{"type": "midi", "start", "length", "notes": [[pitch, start, length, velocity]]}
 //               | {"type": "audio", "start", "length", "offset", "file", "gain_db"?, "source_bpm"?, "pitch"?}]}]
 // plus `masterChain`, the devices on the master. Times are beats; note starts are relative to
@@ -751,7 +798,7 @@ static bool buildProjectTracks (te::Edit& edit, const juce::Array<juce::var>& sp
             plugins.insertPlugin (in, first++, nullptr);
             dynamic_cast<te::AuxReturnPlugin&> (*in).busNumber = i;
         }
-        if (! addBridgedChain (edit, plugins, t["chain"], first, "track " + juce::String (i), realtime))
+        if (! addChain (edit, plugins, t["chain"], first, "track " + juce::String (i), realtime))
             return false;
         if (auto* sends = t["sends"].getArray())
             for (auto& s : *sends)
@@ -779,6 +826,6 @@ static bool buildProjectTracks (te::Edit& edit, const juce::Array<juce::var>& sp
         addAutomation (edit, *volPan->panParam, t["automation"]["pan"], [] (double pan) { return pan; });
         made[i]->setMute ((bool) t.getProperty ("mute", false));
     }
-    return addBridgedChain (edit, edit.getMasterPluginList(), masterChain, 0, "master", realtime);
+    return addChain (edit, edit.getMasterPluginList(), masterChain, 0, "master", realtime);
 }
 

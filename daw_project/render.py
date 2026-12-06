@@ -37,6 +37,7 @@ ENGINE = ROOT / "build/daw_engine/daw_engine_artefacts/Release/daw_engine"      
 REPLY = "@@ "         # the engine's answers on stdout start with this (it also logs there)
 HELPER = Path(os.environ.get("PLUGHOST_HELPER") or ROOT / "build/host_rs/PlughostHelper.app/Contents/MacOS/plughost-helper")
 PLUGIN_FIELDS = ("format", "bundle", "class_name", "au")
+NATIVE_KINDS = ("passthrough", "utility", "eq")         # the engine's own devices (daw_engine/devices.h)
 BUS_MAKEUP_DB = 20.0 * math.log10(math.sqrt(2.0))      # undoes the -3 dB pan law at centre
 SILENT_DB = -100.0    # as low as a fader goes in automation
 LOUDEST_DB = 24.0     # and as high
@@ -49,7 +50,13 @@ def playable(device: dict) -> bool:
     """Whether the engine hosts this device: switched on, and a plugin it can load. Imported
     sets also hold placeholders for devices it cannot (Live's own, plugins not installed)."""
     plugin = device["plugin"]
-    return device.get("enabled", True) and ("bundle" in plugin or "au" in plugin)
+    return device.get("enabled", True) and ("bundle" in plugin or "au" in plugin or native(device))
+
+
+def native(device: dict) -> bool:
+    """Whether the device is one of the engine's own: {"format": "native", "kind": ...}, with
+    params in real units ({"gain_db": -6}) instead of a plugin's 0..1 values."""
+    return device["plugin"].get("format") == "native"
 
 
 def _db_ramp(points: list) -> list:
@@ -68,6 +75,13 @@ def _chain(devices: list, directory: Path, automation=lambda device: {}) -> list
     chain = []
     for device in devices:
         if not playable(device):
+            continue
+        if native(device):
+            if device["plugin"].get("kind") not in NATIVE_KINDS:
+                raise ProjectError(f"{device['id']}: no built-in device called {device['plugin'].get('kind')!r} (have {NATIVE_KINDS})")
+            if device.get("state") or automation(device["id"]):
+                raise ProjectError(f"{device['id']}: built-in devices take params only (no preset file or automation yet)")
+            chain.append({"native": device["plugin"]["kind"], "params": device.get("params", {})})
             continue
         slot = {k: v for k, v in device["plugin"].items() if k in PLUGIN_FIELDS}
         if device.get("state"):

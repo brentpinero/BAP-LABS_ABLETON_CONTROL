@@ -51,6 +51,7 @@ struct Host
         // double-precision sums at mix points; set either way so a stored setting never leaks in
         engine.getPropertyStorage().setProperty (te::SettingID::use64Bit, (bool) job.getProperty ("sum_64bit", true));
         engine.getPluginManager().pluginFormatManager.addFormat (std::make_unique<PlughostFormat> (job["helper"].toString()));
+        engine.getPluginManager().createBuiltInType<native::NativeDevice>();
     }
 
     // A new edit holding the job's project, or null (the reason is on stderr).

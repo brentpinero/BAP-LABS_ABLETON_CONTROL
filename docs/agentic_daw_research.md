@@ -33,6 +33,19 @@ Estimated effort for a solo developer with AI coding agents: roughly 18 to 24 mo
 
 ---
 
+**Goal corrected by the owner, 2026-12-05.** This document plans a standalone DAW. What the DAW is for is narrower and comes first: it is a **live copy of the Ableton set the producer has open**, in which an LLM tries many ideas in parallel (Live cannot) without interrupting them, and then hands its best options back into the real set as a group called **Recs**, built from Live's stock devices and third-party plugins, to listen to, tweak or accept. The harness exists to generate the training data for a very small local model that uses it well. Ableton is the first DAW; others follow. Order of work from that date:
+
+| Stage | What | State |
+|---|---|---|
+| 0 | One sitting with Live on a scratch set: reference recordings of the stock devices, and the open API questions (`daw_bench/device_match/README.md`) | Tooling built and tested against stand-ins; not yet run against Live |
+| 1 | Stand-ins for Live's stock devices in the engine, matched by measurement (the owner chose this to come first). His 25 imported sets hold 1,591 such devices: 20.8% Max for Live (mostly his own analysers), Compressor 19.7%, EQ Eight 12.7%, Saturator 10.0%, Roar 7.5%; ten device types cover 85% | `passthrough`, `utility`, `eq` built and checked against filter maths; none fitted to Live yet |
+| 2 | The copy follows the open set (Remote Script snapshot + the saved `.als`) | Snapshot command written; mirror not built |
+| 3 | Many candidates in parallel, scored against the set's own key, chords and groove, with a rule for when to stop | Not built |
+| 4 | Recs delivered with no change to the producer's selection, transport or focus; group badge, status line, device light | Add-only write commands written; delivery not built |
+| 5 | Every run and what the producer did with each option recorded as training data | Not built |
+
+Sections 3 to 12 stay as the engine's reference; phases 6 (GUI) and the DAWproject export drop behind the stages above.
+
 ## 1. The problem, measured in this repo
 
 | Evidence | Value | Source |

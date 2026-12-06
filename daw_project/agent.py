@@ -27,6 +27,7 @@ from typing import List, Optional
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
+import handoff  # noqa: E402
 import render as rd  # noqa: E402
 from project import FILE, HISTORY_LIMIT, Project, ProjectError, blob_path, put_blob  # noqa: E402
 from song import PLUGIN_DIRS, Song  # noqa: E402
@@ -36,7 +37,8 @@ SANDBOX_EXEC = "/usr/bin/sandbox-exec"
 # last matching rule wins: everything readable and runnable, nothing written, nothing sent
 SANDBOX_PROFILE = '(version 1)(allow default)(deny network*)(deny file-write*)(allow file-write* (literal "/dev/null"))'
 # what a script may ask of LocalHost
-HOST_OPS = ("render", "plugin_parameters", "freeze_audio", "reverse_audio", "play", "stop", "seek", "position")
+HOST_OPS = ("render", "plugin_parameters", "freeze_audio", "reverse_audio", "play", "stop", "seek", "position",
+            "export_midi", "push_to_live")
 DIFF_LIMIT = 200
 MAX_NEW_BLOB_BYTES = 256 * 1024 * 1024       # presets one script may add
 
@@ -188,9 +190,21 @@ class Transport:
 class LocalHost:
     """Engine operations for a Song, run in this process against the project directory."""
 
-    def __init__(self, directory: str | Path, dry_run: bool = False, transport: Optional[Transport] = None):
-        self.directory, self.dry_run, self.transport = Path(directory), dry_run, transport
+    def __init__(self, directory: str | Path, dry_run: bool = False, transport: Optional[Transport] = None, live=None):
+        self.directory, self.dry_run, self.transport, self.live = Path(directory), dry_run, transport, live
         self.work = self.directory / "renders"
+
+    def export_midi(self, document: str, only: Optional[list] = None) -> dict:
+        return handoff.export_midi(Project.loads(document), self.directory / "exports" / "midi", only)
+
+    def push_to_live(self, document: str, only: Optional[list] = None) -> dict:
+        """Into the user's own Live session: only where they switched it on, and never from a dry run."""
+        if self.live is None:
+            raise ProjectError("pushing to Live is switched off here (the server needs DAW_LIVE_PUSH=1); export_midi() works anywhere")
+        if self.dry_run:
+            raise ProjectError("a dry run sends nothing to Live")
+        with self.live() as client:
+            return handoff.push_to_live(Project.loads(document), client, only)
 
     def _live(self, document: str) -> rd.EngineSession:
         """The live engine holding the script's current song (play and seek)."""
@@ -264,9 +278,11 @@ def _diff(before: str, after: str) -> List[str]:
 
 
 def execute(directory: str | Path, code: str, author: str = "agent", label: str = "", dry_run: bool = False,
-            timeout: float = 300, sandbox: bool = True, transport: Optional[Transport] = None) -> dict:
+            timeout: float = 300, sandbox: bool = True, transport: Optional[Transport] = None, live=None) -> dict:
     """Runs `code` against the project in `directory` (see TOOLS for the contract). `transport`:
-    the live engine scripts may play through; after a commit it is given the new song."""
+    the live engine scripts may play through; after a commit it is given the new song. `live`:
+    a callable giving a connected Live client (a context manager with `send`); without it scripts
+    cannot push to Ableton Live."""
     directory = Path(directory).resolve()
     before = (directory / FILE).read_text(encoding="utf-8")
     command = [sys.executable, str(RUNNER), str(directory), author, label]
@@ -277,7 +293,7 @@ def execute(directory: str | Path, code: str, author: str = "agent", label: str 
                              env={**os.environ, "PYTHONDONTWRITEBYTECODE": "1"})
     watchdog = threading.Timer(timeout, child.kill)
     watchdog.start()
-    host, done = LocalHost(directory, dry_run, transport), None
+    host, done = LocalHost(directory, dry_run, transport, live), None
     try:
         child.stdin.write(json.dumps({"code": code}) + "\n")
         child.stdin.flush()

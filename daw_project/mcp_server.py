@@ -8,6 +8,9 @@ descriptions are agent.TOOLS, so a client sees exactly what agent.describe() mea
 
 The server owns the live engine that song.play() uses; it starts on the first play. It plays
 through the default audio output, or set DAW_ENGINE_DEVICE=none for a silent virtual device.
+
+DAW_LIVE_PUSH=1 lets scripts add tracks to the set open in Ableton Live (song.push_to_live),
+through the repo's Remote Script. Off by default: it reaches into your own Live session.
 """
 from __future__ import annotations
 
@@ -34,6 +37,11 @@ def build(directory: str | Path, author: str = "agent") -> FastMCP:
     transport = agent.Transport(directory, os.environ.get("DAW_ENGINE_DEVICE", "coreaudio"))
     atexit.register(transport.close)
     server.transport = transport                           # for whoever embeds the server
+    live = None
+    if os.environ.get("DAW_LIVE_PUSH") == "1":
+        sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "harness"))
+        from live_client import LiveClient
+        live = LiveClient                                  # a fresh connection per push
 
     @server.tool(description=DESCRIPTIONS["search_api"])
     def search_api(query: str = "", limit: int = 8) -> list:
@@ -41,7 +49,7 @@ def build(directory: str | Path, author: str = "agent") -> FastMCP:
 
     @server.tool(description=DESCRIPTIONS["execute"])
     def execute(code: str, label: str = "", dry_run: bool = False) -> dict:
-        return agent.execute(directory, code, author=author, label=label, dry_run=dry_run, transport=transport)
+        return agent.execute(directory, code, author=author, label=label, dry_run=dry_run, transport=transport, live=live)
 
     return server
 

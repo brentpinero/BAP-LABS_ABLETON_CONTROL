@@ -417,6 +417,15 @@ class Song:
         """Where the playhead is: {beats, seconds, playing}."""
         return self.host.position()
 
+    # ---- handing off to a DAW -------------------------------------------------------------
+    def export_midi(self, tracks: Optional[Iterable[str]] = None) -> dict:
+        """Write MIDI files of the song as it is now (all tracks with notes, or the ones named): {song: path, tracks: {name: path}, notes}. They open in any DAW."""
+        return self.host.export_midi(self.project.dumps(), None if tracks is None else list(tracks))
+
+    def push_to_live(self, tracks: Optional[Iterable[str]] = None) -> dict:
+        """Add the song's MIDI tracks (all, or the ones named) to the set open in Ableton Live as new tracks named "AI ..."; nothing already there is changed. Only where the user has switched pushing on."""
+        return self.host.push_to_live(self.project.dumps(), None if tracks is None else list(tracks))
+
     # ---- history --------------------------------------------------------------------------
     def history(self, limit: int = 10) -> List[dict]:
         """The latest committed changes, newest first: author, label, records touched."""

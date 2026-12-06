@@ -62,13 +62,19 @@ def bench_determinism(target, work: Path, tracks: int = 16, seconds: float = 10.
             "worst_residual_dbfs": round(worst, 2), "digests": digests}
 
 
-def bench_summing(target, work: Path, tracks: int = 100, seconds: float = 2.0) -> Dict[str, Any]:
+def bench_summing_64bit(target, work: Path) -> Dict[str, Any]:
+    """The same sum with double-precision mix points (gate: <= -140 dB re the sum)."""
+    return bench_summing(target, work, extra={"sum_64bit": True})
+
+
+def bench_summing(target, work: Path, tracks: int = 100, seconds: float = 2.0,
+                  extra: dict | None = None) -> Dict[str, Any]:
     """N identical tracks summed in the engine vs the exact float64 sum. The
     engine renders to float32 WAV, so the floor is float32 quantisation of the
     SUM (about -150 dBFS relative), not the -140 dBFS gate on the mix bus itself."""
     src = signals.fade(signals.sine(1000.0, seconds, target.sr, -0.1), target.sr)
     wav = signals.write_wav(work / "sum_src.wav", src, target.sr)
-    out = target._render(_clips([wav] * tracks), seconds)[:, 0]
+    out = target._render(_clips([wav] * tracks), seconds, extra=extra)[:, 0]
     ref = tracks * src
     n = min(len(ref), len(out))
     lag = measure.latency_samples(ref, out, target.sr, max_lag_s=0.5)
@@ -113,8 +119,41 @@ def bench_automation(target, work: Path, ramp_s: float = 1.0) -> Dict[str, Any]:
             "gain_update_step_samples": step, "num_gain_changes": int(len(changes))}
 
 
+def bench_unity_src(target, work: Path, seconds: float = 2.0) -> Dict[str, Any]:
+    """A clip already at the project rate, played with each resampling quality.
+    Nothing needs converting, so every quality must return the file untouched
+    (gate: residual < -140 dBFS, lag 0)."""
+    src = signals.fade(signals.noise(seconds, target.sr, -12.0, seed=7), target.sr)
+    wav = signals.write_wav(work / "unity_src.wav", src, target.sr)
+    res = {}
+    for quality in ("lagrange", "sincFast", "sincMedium", "sincBest"):
+        out = target._render(_clips([wav]), seconds, extra={"resampling": quality, "pan_law": "linear"})[:, 0]
+        n = min(len(src), len(out))
+        res[quality] = {"residual_dbfs": round(measure.residual_dbfs(src[:n], out[:n]), 2),
+                        "lag_samples": int(measure.latency_samples(src, out, target.sr, max_lag_s=0.1))}
+    return res
+
+
+def bench_pdc_t0(target, work: Path, seconds: float = 2.0, latency_ms: float = 250.0) -> Dict[str, Any]:
+    """Delay compensation for a clip that starts at time 0: a dry track plus the same
+    clip through a pure-delay plugin that reports its latency. The sum must be exactly
+    twice the clip, including its first samples (gate: residual < -140 dBFS)."""
+    src = signals.noise(seconds, target.sr, -18.0, seed=11)       # no fade: the start is the test
+    wav = signals.write_wav(work / "pdc_src.wav", src, target.sr)
+    clip = {"file": str(wav), "position_beats": 0.0, "pan": 0.0}
+    out = target._render([clip, dict(clip, latency_ms=latency_ms)], seconds,
+                         extra={"pan_law": "linear"})[:, 0]
+    n = min(len(src), len(out))
+    head = int(latency_ms / 1000.0 * target.sr)
+    return {"latency_ms": latency_ms,
+            "residual_dbfs": round(measure.residual_dbfs(2 * src[:n], out[:n]), 2),
+            "residual_dbfs_first_latency": round(measure.residual_dbfs(2 * src[:head], out[:head]), 2),
+            "residual_dbfs_after_1s": round(measure.residual_dbfs(2 * src[target.sr:n], out[target.sr:n]), 2)}
+
+
 BENCHES = {"offline_speed": bench_offline_speed, "determinism": bench_determinism,
-           "summing": bench_summing, "automation": bench_automation}
+           "summing": bench_summing, "summing_64bit": bench_summing_64bit, "automation": bench_automation,
+           "unity_src": bench_unity_src, "pdc_t0": bench_pdc_t0}
 
 
 def main(argv=None) -> int:

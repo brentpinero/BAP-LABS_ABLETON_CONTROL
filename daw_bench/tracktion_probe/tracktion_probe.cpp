@@ -102,6 +102,10 @@ int main (int argc, char** argv)
 
     te::Engine engine { "tracktion_probe", std::make_unique<HeadlessUI>(), std::make_unique<te::EngineBehaviour>() };
     engine.getPluginManager().createBuiltInType<te::LatencyPlugin>();   // for the PDC probe
+
+    // "sum_64bit": sum in double precision at every mix point (Tracktion's use64Bit
+    // setting, off as shipped). Set either way so a stored setting never leaks in.
+    engine.getPropertyStorage().setProperty (te::SettingID::use64Bit, (bool) job.getProperty ("sum_64bit", false));
     auto edit = te::Edit::createSingleTrackEdit (engine, te::Edit::EditRole::forRendering);
     edit->ensureNumberOfAudioTracks (clips->size());
     edit->tempoSequence.getTempo (0)->setBpm (tempo);

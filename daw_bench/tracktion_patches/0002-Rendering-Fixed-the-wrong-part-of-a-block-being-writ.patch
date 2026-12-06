@@ -1,0 +1,26 @@
+From dc32d8c0ea170ac5b6ac194d7aa0dc5e10ba4f48 Mon Sep 17 00:00:00 2001
+From: Brent Pinero <brentapinero@gmail.com>
+Date: Sat, 21 Nov 2026 10:32:16 -0800
+Subject: [PATCH 2/4] Rendering: Fixed the wrong part of a block being written
+ when dropped latency is not a multiple of the block size
+
+---
+ .../playback/graph/tracktion_NodeRenderContext.cpp           | 5 ++++-
+ 1 file changed, 4 insertions(+), 1 deletion(-)
+
+diff --git a/modules/tracktion_engine/playback/graph/tracktion_NodeRenderContext.cpp b/modules/tracktion_engine/playback/graph/tracktion_NodeRenderContext.cpp
+index e0ca5a9..205b038 100644
+--- a/modules/tracktion_engine/playback/graph/tracktion_NodeRenderContext.cpp
++++ b/modules/tracktion_engine/playback/graph/tracktion_NodeRenderContext.cpp
+@@ -427,7 +427,10 @@ NodeRenderContext::WriteResult NodeRenderContext::writeAudioBlock (choc::buffer:
+     // Prepare buffer to use
+     auto blockSizeSamples = (int) block.getNumFrames();
+ 
+-    juce::AudioBuffer<float> buffer (block.data.channels, numOutputChans, blockSizeSamples);
++    // The view may start part-way into its channels (the block where the last latency
++    // samples are dropped), so the offset must be carried over
++    juce::AudioBuffer<float> buffer (block.data.channels, numOutputChans,
++                                     (int) block.data.offset, blockSizeSamples);
+ 
+     // Apply dithering and mag/rms analysis
+     if (r.ditheringEnabled && r.bitDepth < 32)

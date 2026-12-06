@@ -1,0 +1,113 @@
+"""
+test_native_devices.py — the engine's own devices (daw_engine/devices.h) against what the
+maths says they should do. Matching them to Live's devices is a separate, measured step.
+
+    pytest daw_bench/device_match/test_native_devices.py
+"""
+from __future__ import annotations
+
+import sys
+from pathlib import Path
+
+import numpy as np
+import pytest
+
+HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE))
+sys.path.insert(0, str(HERE.parent.parent / "daw_project"))
+
+import match  # noqa: E402
+import match_signal as signals  # noqa: E402
+from test_render import DISTORTION, needs_engine  # noqa: E402
+
+
+def analytic_db(sections) -> np.ndarray:
+    """The response in dB at RESPONSE_HZ of cascaded (b, a) sections."""
+    from scipy.signal import freqz
+    total = np.zeros(len(match.RESPONSE_HZ))
+    for b, a in sections:
+        total += 20 * np.log10(np.abs(freqz(b, a, worN=match.RESPONSE_HZ, fs=signals.RATE)[1]))
+    return total
+
+
+def bell(hz, q, db):
+    w, A = 2 * np.pi * hz / signals.RATE, 10 ** (db / 40)
+    alpha = np.sin(w) / (2 * q)
+    return [1 + alpha * A, -2 * np.cos(w), 1 - alpha * A], [1 + alpha / A, -2 * np.cos(w), 1 - alpha / A]
+
+
+@pytest.fixture(scope="module")
+def dry(tmp_path_factory):
+    work = tmp_path_factory.mktemp("device_match")
+    return work, match.through(None, None, work, "dry")
+
+
+@needs_engine
+def test_the_dry_render_is_the_signal_and_a_passthrough_changes_nothing(dry):
+    work, audio = dry
+    assert match.null_dbfs(audio, signals.build()) < -120 and match.lag(audio, signals.build()) == 0
+    assert match.null_dbfs(match.through("passthrough", {}, work, "pass"), audio) < -140
+    assert match.null_dbfs(match.through("eq", {"bands": []}, work, "flat_eq"), audio) < -140
+    assert match.step_levels_db(audio) == pytest.approx(signals.STEP_DB, abs=0.05)
+
+
+@needs_engine
+def test_utility_does_what_each_setting_says(dry):
+    work, audio = dry
+    left, right = audio[:, 0], audio[:, 1]
+
+    def got(name, **params):
+        return match.through("utility", params, work, name)
+
+    assert match.null_dbfs(got("gain", gain_db=-6.0), audio * 10 ** (-6 / 20)) < -120
+    assert np.max(np.abs(got("mute", mute=True))) == 0
+    mono = np.stack([(left + right) / 2] * 2, axis=1)
+    assert match.null_dbfs(got("mono", mono=True), mono) < -120
+    assert match.null_dbfs(got("width0", width=0.0), mono) < -120
+    assert match.null_dbfs(got("swap", channel_mode="swap"), audio[:, ::-1]) < -120
+    assert match.null_dbfs(got("left", channel_mode="left"), np.stack([left, left], axis=1)) < -120
+    assert match.null_dbfs(got("invert", invert_left=True), np.stack([-left, right], axis=1)) < -120
+    hard_right = np.stack([left * 0, right * np.sqrt(2)], axis=1)       # Live's law: 0 dB at centre, +3 dB at the ends
+    assert match.null_dbfs(got("balance", balance=1.0), hard_right) < -120
+    sides = signals.cut(got("wide", width=2.0), "sides")[:signals.RATE]     # left-only noise: mid = side
+    assert np.sqrt(np.mean(sides[:, 0] ** 2)) / np.sqrt(np.mean(sides[:, 1] ** 2)) == pytest.approx(3.0, rel=1e-3)
+
+
+@needs_engine
+def test_eq_bands_follow_the_filter_maths(dry):
+    work, audio = dry
+    one = match.through("eq", {"bands": [{"type": "bell", "hz": 1000, "q": 1.0, "gain_db": 6.0}]}, work, "bell")
+    assert match.response_db(audio, one) == pytest.approx(analytic_db([bell(1000, 1.0, 6.0)]), abs=0.05)
+    two = match.through("eq", {"scale": 0.5, "output_gain_db": -3.0, "bands": [
+        {"type": "bell", "hz": 200, "q": 2.0, "gain_db": -12.0}, {"type": "bell", "hz": 5000, "q": 0.7, "gain_db": 8.0},
+        {"type": "bell", "hz": 1000, "q": 1.0, "gain_db": 20.0, "on": False}]}, work, "two")
+    assert match.response_db(audio, two) == pytest.approx(analytic_db([bell(200, 2.0, -6.0), bell(5000, 0.7, 4.0)]) - 3.0, abs=0.05)
+    cut = match.response_db(audio, match.through("eq", {"bands": [{"type": "lowcut48", "hz": 200}]}, work, "cut"))
+    at = lambda hz: cut[np.argmin(np.abs(match.RESPONSE_HZ - hz))]                       # noqa: E731
+    assert at(200) == pytest.approx(-3.0, abs=0.4) and at(100) == pytest.approx(-48.0, abs=1.5) and abs(at(2000)) < 0.05
+    shelf = match.response_db(audio, match.through("eq", {"bands": [{"type": "highshelf", "hz": 3000, "gain_db": -9.0}]}, work, "shelf"))
+    assert shelf[-1] == pytest.approx(-9.0, abs=0.3) and abs(shelf[0]) < 0.05
+
+
+@needs_engine
+def test_a_builtin_device_sits_between_hosted_plugins(dry):
+    work, _ = dry
+    hosted = {"plugin": DISTORTION, "params": {"Drive": 0.5}}
+    native = {"format": "native", "kind": "passthrough"}
+    apart = match.through(None, None, work, "apart", chain=[hosted, {"plugin": native}, hosted])
+    together = match.through(None, None, work, "together", chain=[hosted, hosted])
+    assert match.null_dbfs(apart, together) < -100                        # two hosted chains around it, same sound
+    quiet = match.through(None, None, work, "quiet", chain=[
+        hosted, {"plugin": {"format": "native", "kind": "utility"}, "params": {"gain_db": -20.0}}, hosted])
+    assert match.null_dbfs(quiet, together) > -40                         # and the device in the middle is heard
+
+
+def test_an_unknown_builtin_device_is_refused_before_the_engine_runs(tmp_path):
+    with pytest.raises(Exception, match="no built-in device called 'reverb9'"):
+        match.through("reverb9", {}, tmp_path)
+
+
+@needs_engine
+def test_an_unknown_band_type_fails_the_render(tmp_path):
+    with pytest.raises(RuntimeError):
+        match.through("eq", {"bands": [{"type": "tilt", "hz": 1000}]}, tmp_path)

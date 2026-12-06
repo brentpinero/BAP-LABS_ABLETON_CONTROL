@@ -1,0 +1,140 @@
+"""
+match_signal.py — the test signal every device is measured with, in Live and in the clone.
+
+    python daw_bench/device_match/match_signal.py out.wav
+
+One 34 s stereo file at 48 kHz, the same every time (seeded). SECTIONS names each part and
+where it sits, so a measurement can cut out the part it needs:
+
+    click    one sample, to line recordings up
+    sweep    20 Hz to 20 kHz, for frequency response and (through a shaper) harmonics
+    noise    pink noise, for band levels
+    steps    1 kHz at ten levels 6 dB apart, for a compressor's static curve
+    burst    1 kHz quiet, loud, quiet, for attack and release
+    drums    a synthetic kick, snare and hat pattern, for how dynamics feel on a loop
+    bass     four low saw notes
+    sides    noise on the left only, then the right only, for width and balance
+    tail     silence, for reverb and echo tails
+"""
+from __future__ import annotations
+
+import sys
+from pathlib import Path
+
+import numpy as np
+
+RATE = 48000
+SECTIONS = {"click": (0.5, 0.6), "sweep": (1.0, 7.0), "noise": (7.5, 10.5), "steps": (11.0, 16.0),
+            "burst": (16.5, 20.5), "drums": (21.0, 25.0), "bass": (25.5, 29.5), "sides": (30.0, 32.0),
+            "tail": (32.0, 34.0)}
+SECONDS = 34.0
+STEP_DB = [-60 + 6 * i for i in range(10)]           # the levels of the "steps" section, 0.5 s each
+BURST_DB = (-30.0, -6.0, -30.0)                      # held for 1 s, 1 s, 2 s
+SWEEP_HZ = (20.0, 20000.0)
+
+
+def db(x: float) -> float:
+    return 10.0 ** (x / 20.0)
+
+
+def _fade(x: np.ndarray, ms: float = 10.0) -> np.ndarray:
+    n = int(RATE * ms / 1000)
+    ramp = np.linspace(0.0, 1.0, n)
+    x = x.copy()
+    x[:n] *= ramp
+    x[-n:] *= ramp[::-1]
+    return x
+
+
+def sweep(seconds: float = 6.0) -> np.ndarray:
+    """A log sweep at -12 dBFS peak."""
+    t = np.arange(int(seconds * RATE)) / RATE
+    lo, hi = SWEEP_HZ
+    k = np.log(hi / lo)
+    return _fade(db(-12) * np.sin(2 * np.pi * lo * seconds / k * (np.exp(t / seconds * k) - 1.0)))
+
+
+def pink(seconds: float, rng: np.random.Generator, rms_db: float = -18.0) -> np.ndarray:
+    n = int(seconds * RATE)
+    spectrum = np.fft.rfft(rng.standard_normal(n))
+    spectrum[1:] /= np.sqrt(np.arange(1, len(spectrum)))
+    spectrum[0] = 0
+    x = np.fft.irfft(spectrum, n)
+    return _fade(x * db(rms_db) / np.sqrt(np.mean(x ** 2)))
+
+
+def _tone(seconds: float, level_db: float, hz: float = 1000.0) -> np.ndarray:
+    return db(level_db) * np.sin(2 * np.pi * hz * np.arange(int(seconds * RATE)) / RATE)
+
+
+def drums(rng: np.random.Generator) -> np.ndarray:
+    """Two bars at 120 BPM: kick on the beats, snare on 2 and 4, hats on the eighths."""
+    out = np.zeros(int(4.0 * RATE))
+
+    def hit(at: float, x: np.ndarray):
+        i = int(at * RATE)
+        out[i:i + len(x)] += x[:len(out) - i]
+
+    t = np.arange(int(0.3 * RATE)) / RATE
+    kick = 0.7 * np.sin(2 * np.pi * (45 * t + 60 * 0.03 * (1 - np.exp(-t / 0.03)))) * np.exp(-t / 0.09)
+    snare = 0.35 * (rng.standard_normal(len(t)) * np.exp(-t / 0.05) + np.sin(2 * np.pi * 190 * t) * np.exp(-t / 0.04))
+    hat = 0.12 * np.diff(rng.standard_normal(int(0.05 * RATE) + 1)) * np.exp(-np.arange(int(0.05 * RATE)) / RATE / 0.012)
+    for beat in range(8):
+        hit(beat * 0.5, kick)
+        if beat % 2:
+            hit(beat * 0.5, snare)
+        hit(beat * 0.5, hat)
+        hit(beat * 0.5 + 0.25, hat)
+    return out * (db(-3) / np.max(np.abs(out)))             # peaks at -3 dBFS
+
+
+def bass() -> np.ndarray:
+    """Four 1 s saw notes (A1, C2, G1, A1) peaking at -12 dBFS, band-limited by adding harmonics."""
+    t = np.arange(RATE) / RATE
+    notes = []
+    for hz in (55.0, 65.41, 49.0, 55.0):
+        saw = sum(np.sin(2 * np.pi * hz * h * t) / h for h in range(1, int(8000 / hz)))
+        notes.append(_fade(saw * np.exp(-t / 0.8)))
+    out = np.concatenate(notes)
+    return out * (db(-12) / np.max(np.abs(out)))
+
+
+def build() -> np.ndarray:
+    """The whole signal, shape (frames, 2)."""
+    rng = np.random.default_rng(20261205)
+    out = np.zeros((int(SECONDS * RATE), 2))
+
+    def put(name: str, x: np.ndarray, channels=(0, 1)):
+        i = int(SECTIONS[name][0] * RATE)
+        for c in channels:
+            out[i:i + len(x), c] = x
+
+    put("click", np.array([0.5]))
+    put("sweep", sweep())
+    put("noise", pink(3.0, rng))
+    put("steps", np.concatenate([_fade(_tone(0.5, level), 2.0) for level in STEP_DB]))
+    put("burst", np.concatenate([_tone(seconds, level) for seconds, level in zip((1.0, 1.0, 2.0), BURST_DB)]))
+    put("drums", drums(rng))
+    put("bass", bass())
+    side = pink(1.0, rng)
+    put("sides", side, channels=(0,))
+    out[int(31.0 * RATE):int(31.0 * RATE) + len(side), 1] = side
+    return out
+
+
+def write(path: str | Path) -> Path:
+    import soundfile as sf
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    sf.write(str(path), build(), RATE, subtype="PCM_24")
+    return path
+
+
+def cut(audio: np.ndarray, name: str, rate: int = RATE) -> np.ndarray:
+    """The named section of a recording that starts where the signal starts."""
+    start, end = SECTIONS[name]
+    return audio[int(start * rate):int(end * rate)]
+
+
+if __name__ == "__main__":
+    print(write(sys.argv[1] if len(sys.argv) > 1 else "test_signal.wav"))

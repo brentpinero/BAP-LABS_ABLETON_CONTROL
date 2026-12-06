@@ -33,6 +33,19 @@ Estimated effort for a solo developer with AI coding agents: roughly 18 to 24 mo
 
 ---
 
+**Goal corrected by the owner, 2026-12-05.** This document plans a standalone DAW. What the DAW is for is narrower and comes first: it is a **live copy of the Ableton set the producer has open**, in which an LLM tries many ideas in parallel (Live cannot) without interrupting them, and then hands its best options back into the real set as a group called **Recs**, built from Live's stock devices and third-party plugins, to listen to, tweak or accept. The harness exists to generate the training data for a very small local model that uses it well. Ableton is the first DAW; others follow. Order of work from that date:
+
+| Stage | What | State |
+|---|---|---|
+| 0 | One sitting with Live on a scratch set: reference recordings of the stock devices, and the open API questions (`daw_bench/device_match/README.md`) | Tooling built and tested against stand-ins; not yet run against Live |
+| 1 | Stand-ins for Live's stock devices in the engine, matched by measurement (the owner chose this to come first). His 25 imported sets hold 1,591 devices the engine could not play: Compressor 313, a Max for Live volume ducker 300, EQ Eight 202, Saturator 159, Roar 120, Reverb 59, Utility 47, Amp 47, Echo 35 | `passthrough`, `utility`, `eq` built and checked against filter maths, and the importer maps Utility, EQ Eight (stereo mode) and meters onto them: **279 of the 1,591 now play** (25 of 25 sets still intact). None is fitted to Live yet. Next by count: compressor, ducker, saturator |
+| 2 | The copy follows the open set (Remote Script snapshot + the saved `.als`) | Snapshot command written; mirror not built |
+| 3 | Many candidates in parallel, scored against the set's own key, chords and groove, with a rule for when to stop | Not built |
+| 4 | Recs delivered with no change to the producer's selection, transport or focus; group badge, status line, device light | Add-only write commands written; delivery not built |
+| 5 | Every run and what the producer did with each option recorded as training data | Not built |
+
+Sections 3 to 12 stay as the engine's reference; phases 6 (GUI) and the DAWproject export drop behind the stages above.
+
 ## 1. The problem, measured in this repo
 
 | Evidence | Value | Source |
@@ -529,6 +542,35 @@ What Phase 0 changed in the spec, from measurement rather than assumption: the d
 | Headless | Full render with AU and VST3 instruments, unattended |
 | Serum fidelity | Gap vs. in-Live render ≤ 1 dB in 20–250 Hz (repo baseline: 5–15 dB) |
 
+**Phase 1 spike, plugin-host bake-off (2026-11-08), `daw_bench/host_bakeoff/RESULTS.md`.** The same probe ran on 50 plugins through a JUCE in-process host (C++) and through plughost 0.2.1 (Rust, out-of-process).
+- **Probe completion (load, process, save, restore):** plughost 48/48, JUCE 47/48 (Pro-Q 3 AU segfaults).
+- **Restore nulls for deterministic plugins:** plughost 26/27, JUCE 22/22.
+- **Kill test:** plughost recovered from a SIGKILL'd helper in 123 ms and finished the render.
+- **Added time per block:** median 0.013 ms (gate 0.3 ms).
+- **Decision: the plugin host is Rust (plughost) behind the Tracktion C++ engine.**
+- **Serum fidelity gate PASSED (2026-11-08):** the "headless Serum is bassier" gap was missing tempo. With a playing transport at the set's tempo, both hosts land **+0.27 dB flat across all bands** against a fresh Live freeze (+0.6 dB against the July freeze), down from 6–14 dB. Every engine and render path must therefore send a transport. pedalboard (the sandbox renderer) cannot.
+- **Bridge spike (2026-11-08, `daw_bench/plughost_bridge/RESULTS.md`):** Tracktion hosts plugins through plughost via a custom JUCE plugin format and a Rust C ABI.
+  - Offline renders through the bridge are **bit-identical** to in-process, with delay compensation exact.
+  - At 128 samples: **0 dropouts after warm-up up to 64 Serum tracks** (2 quanta of latency, +5.8 ms). In-process Tracktion drops out from 1 track (97 overruns at 32).
+  - Killing every helper mid-playback costs **0 engine overruns**; tracks are back in 0.71 s.
+  - Memory: Serum is ~3.2 GB per instance either way; the bridge adds ~0.25 GB per track.
+- **Track-ramp gate on a real CoreAudio device (2026-11-09): NOT MET** (`daw_bench/plughost_bridge/RESULTS.md`, second part).
+  - **Bridged vs in process:** Tracktion with bridged chains runs 64 tracks of a heavy 6-plugin mix chain (in process: 16) and 128 tracks of a light chain (in process: 16; beyond that, Kilohearts goes silent in process).
+  - **Two fixable blockers before 300:**
+    - every plughost helper creates its own CoreAudio workgroup interval, so startup grows past an hour at 256 tracks; removing it breaks helper deadlines;
+    - the engine pays ~4–8 µs per bridged track per callback, which overruns the 2.9 ms period at 300.
+  - **Fixes:** one shared device workgroup joined by all helpers, and batched helper wake-ups.
+  - **The heavy chain itself caps any host near 255 tracks on this machine** (0.137 ms per block), so the gate needs the chain fixed, plus a Live baseline on that chain.
+- **Shared device workgroup BUILT (2026-11-09):** helpers join the engine's CoreAudio device workgroup over a Mach rendezvous. Startup now takes under a second at 300 tracks, with zero missed quanta at any size. **256 tracks × 6 plugins now play clean at 128 samples**; 300 fails only on the engine's ~4.7 µs per bridged track.
+- **Realtime gate parked at 256 × 6 (decided 2026-11-21):** Brent chose to move on to the engine core and Phase 2 rather than chase 300 first. Batching the per-track wake-ups, the 64-sample ramp and a Live baseline on the same chain stay open.
+- **Engine-core gaps closed on the fork (2026-11-21, section 12.1b):** sinc bypass at 1:1, delay compensation exact from t = 0, 64-bit summing at mix points. All three gates pass.
+- **Plugin state through the bridge (2026-11-21, `bridge_bench.py --only state`):** the bridged plugin now implements `getStateInformation`/`setStateInformation` (each chain slot's native preset) and exposes parameters (`ph_parameters_json`, `ph_set_parameter`).
+  - Parameter edits on two bridged plugins, saved in Tracktion's own edit file and loaded in a fresh process: the render is **bit-identical** to the edited one (edit vs default: −0.9 dBFS apart).
+  - **10 renders of the loaded edit are sample-identical.** Only two WAV header bytes differ (the embedded render time), so file-level byte identity needs that stamp fixed.
+  - State also carries across a sample-rate reopen of the helper.
+  - Gotcha: bridged plugins must be resolved from their identifier through `EngineBehaviour::findDescriptionForFileOrID`. Without that hook Tracktion falls back to matching by name against its persisted plugin list and can load a different chain.
+- **Still open in Phase 1:** Tracktion automation of bridged parameters (today they are set from the control thread only); the three realtime items above.
+
 ### Phase 2: Document model and agent API (2–3 months, overlaps Phase 1)
 
 | Deliverable | Gate |
@@ -537,6 +579,100 @@ What Phase 0 changed in the spec, from measurement rather than assumption: the d
 | Code-mode API with transactions, dry-run, undo | The 77 existing tool behaviours are reproducible through ≤ 5 tools; API description ≤ 2,000 tokens |
 | Analysis return values on every render | LUFS, true peak, spectrum and stem deltas returned in one call |
 | `.als` import, DAWproject export | 20 of Brent's own sets import with tracks, clips, tempo and stock-mappable devices intact |
+
+**Phase 2 first cut (2026-11-21), `daw_project/`.**
+- **Why a native format, measured:** Tracktion's own edit XML changes **48 of 100 lines** on a no-op load → save, **49 lines** for one added note (`bridge_bench.py --only edit_format`), and holds plugin state inline as base64 (one 1,875-character line). Gate: byte-identical, ≤ 3 lines.
+- **Format (`project.py`):** a directory with `project.jsonl` (one entity per line: project, track, device, clip, note; stable random IDs; one canonical order) and `blobs/<sha256>` for plugin presets. Device parameters are plain data (`params: {"Drive": 0.9}`).
+  - **Round trip: byte-identical. One-note edit: 1 changed line** (moving a note: 2). Both gates pass.
+- **Transactions:** every change is attributed and all-or-nothing, with dry-run, a line diff, and one undo/redo stack.
+- **Engine binding (`render.py`):** a project compiles to one engine job and renders offline through the patched Tracktion with each track's devices in a plughost helper, returning integrated LUFS, true peak and the 7-band spectrum in the same call.
+  - A parameter edit in the document is one line out, one line in, and changes the render; undo gives back the **same samples**.
+- **Code-mode API (2026-11-29), `daw_project/agent.py`, `song.py`, `mcp_server.py`.**
+  - **Two tools:** `search_api` and `execute`. What a model is given up front is **under 400 tokens** (gate ≤ 2,000). `search_api` is generated from the docstrings of the `song` methods.
+  - **`execute`** runs the agent's Python in a child process under macOS `sandbox-exec` (no network, no file writes, a time limit). One script is one attributed transaction with dry-run and the changed project lines in the reply. Undo history is saved in the project, so undo works across calls.
+  - **The engine stays outside the sandbox:** the script asks the trusted parent to render over a pipe, so one script can edit, render the uncommitted edit, and read LUFS, true peak, spectrum, per-track stems, and the delta from the previous render.
+  - **What the parent trusts from a script is one thing: the new document,** and only once it loads and every preset reference resolves to a stored blob. The parent derives the undo history itself (it replays the script's undo/redo steps and records whatever else differs), and it only lets the engine load plugins from the system plugin folders.
+  - **Cost at song scale (42,771 records, 4.3 MB):** a call takes 0.75–1 s (process start plus loading the song); quantizing all 420 clips in one script takes 6 s. The history file is capped at about 5 MB.
+  - **Gotcha:** Tracktion writes no file when a render is completely silent; `render.py` reports that as a successful silent render (`silent: true`), which matters for stems of tracks with no sound.
+  - **Migration list (`migration.py`), the gate's "77 behaviours":** the catalog has 75 distinct tools. Each reproduced one is a script the tests run through `execute`.
+
+    | Date | Reproduced | Obsolete by design | Waiting on a feature |
+    |---|---|---|---|
+    | 2026-11-29, first cut | 40 | 7 | 28 |
+    | 2026-11-29, mixing structure and clip tools | 57 | 7 | 11 |
+    | 2026-11-29, real-time transport | 61 | 7 | 7 |
+    | 2026-11-30, transposing audio clips | **62** | 7 | **6** |
+
+    The 6 left: warp modes, warp markers and looping on audio clips (3, Phase 3), clip launching (2, needs a session view, Phase 3), plugin windows (1, Phase 6).
+  - **Gate status:** tool count (2 of ≤ 5) and description size (about 400 tokens for 40 methods) pass; behaviour coverage is 69 of 75, and every remaining tool belongs to a later phase.
+- **Mixing structure (2026-11-29), measured against flat equivalents (`test_render.py`):** group tracks, return tracks with sends, and devices on the master.
+
+  | Check | Null (dBFS) |
+  |---|---|
+  | Group fader at −6 dB vs each member at −6 dB | −156.5 |
+  | Muted group vs the remaining track alone | exact |
+  | Send at 0 dB / −6 dB to an empty return vs the track +6.02 / +3.53 dB louder | −147.0 / −150.5 |
+  | A delay on the master vs the same delay on the only track | −156.5 |
+  | Master volume −6 dB vs the track at −6 dB | −162.6 |
+
+  - **In the document:** `track.type` ("group", "return"), `track.parent`, one `send` record per track-and-return pair, and devices whose `track` is `"project"` for the master chain. Removing a group or a return removes what hangs off it.
+  - **Decision [I]: groups and returns are transparent at centre.** The −3 dB pan law applies to every fader in Tracktion, so a bus would drop already-panned signal by 3 dB. Buses get 3.01 dB of make-up (0 dB centre, +3 dB hard-panned).
+  - **Gotchas:** Tracktion's renderer skips master plugins unless `useMasterPlugins` is set. Solo keeps the groups above a soloed track and every return audible.
+- **Freeze, flatten, join, reverse, presets (2026-11-29):** a frozen or flattened track nulls against the live one below −100 dBFS with its fader, pan and sends still working, and unfreeze restores the project file byte for byte. MIDI clips join in the document; audio reverses into a new file in the project's `audio/` folder; installed `.vstpreset` files are listed for `add_device`.
+- **The engine binary and real-time transport (2026-11-29), `daw_engine/`.** The hosting code shared with the bridge benchmark moved to `daw_engine/engine_host.h`; `daw_engine` is the product's own binary with three jobs: `render`, `params`, and `session`.
+  - **Session:** a live engine that takes `load`, `play`, `stop`, `seek`, `position` on stdin. The MCP server owns one and starts it on the first `song.play()`. Measured on the virtual device: 1.8 s to start, 0.5 s to load a song, and playback advances 0.992 s per second of wall time; the same on the real CoreAudio device (1.48 s after 1.5 s).
+  - **The playing song follows the document:** after a committed `execute`, the engine is given the new song and carries on from the same position (a reload of about 0.5 s, so audible as a gap).
+  - **Not in the session yet:** offline renders (each render still starts its own process), recovery of a crashed helper, the shared device workgroup from the bridge benchmark, and incremental edits without a reload.
+- **`.als` import (2026-11-30), `daw_project/als_import.py`.** Gate: 20 of Brent's own sets import with tracks, clips, tempo and stock-mappable devices intact.
+  - **Survey:** the newest set from each of the 25 most recently used project folders (Live 12.4), each import checked against counts taken straight from the set's XML (track names, kinds and nesting; tempo; clip counts and start times; notes; devices). `python daw_project/als_import.py --survey list.txt out_dir`.
+
+    | | Result |
+    |---|---|
+    | Sets imported intact | **25 of 25** |
+    | Tracks / MIDI clips / audio clips / notes / sends | 1,084 / 2,005 / 6,258 / 11,715 / 97 |
+    | Third-party VST3 devices imported as playable devices with state | 340 |
+    | Devices kept as switched-off placeholders | 1,591 |
+    | Audio clips that play correctly as they are | 3,464 (55%) |
+    | Audio clips that need time-stretch (constant ratio) | 2,583 (41%) |
+    | Audio clips that need warp markers (varying ratio) | 164 (3%) |
+    | Audio clips transposed | 485 |
+    | Audio files no longer on disk | 450 |
+    | Automation envelopes imported / not imported | 62 / 60 (see automation below) |
+
+  - **Gate status:** tracks, clips and tempo are intact for 25 of 25. "Stock-mappable devices" cannot be met yet: the placeholders are almost all Live's own devices (Max for Live 331, Compressor 313, EQ Eight 202, Saturator 159, Roar 120), which need Phase 4's stock devices to map onto. The other placeholders are VST2 and AU plugins and plugins not installed here.
+  - **Imported sets play:** a 26-track set rendered its first 30 s in 4.5 s (−17.2 LUFS). Of 14 imported plugin states sampled (Pro-L 2, Serum 2, Auto-Tune Pro, ValhallaRoom, Little AlterBoy, MSED), all 14 load and 13 move parameters off their defaults.
+  - **What the survey showed about the sets themselves:** 45% of audio clips depend on warping or transposition (see time-stretch below, built the same day for the constant-ratio 41%). Loops are unrolled on import (looped MIDI into notes, looped audio into clips). No set in the sample has tempo changes or session-view clips.
+  - **Decision [I]: a project-level pan law.** `pan_law: "0+3"` is Live's law (0 dB at centre), which imports use so faders mean what they meant in Live; the default stays the spec's −3 dB.
+  - **Gotchas:** 5 of the first 25 sets picked were 0-byte cloud placeholders (never downloaded), which the importer now reports as such; a plugin's name in a set may lack the vendor ("Pro-L 2" is installed as "FabFilter Pro-L 2").
+- **Time-stretch and transposition (2026-11-30), needed by 41% of the imported audio clips.** An audio clip's `source_bpm` (the file's tempo) makes it follow the song's tempo, and `pitch` transposes it in semitones, both through Signalsmith Stretch in the engine. Measured with pitched bursts on every beat (`test_render.py`):
+
+    | Check | Upstream Tracktion | Fork (patch 0003) |
+    |---|---|---|
+    | Drift of a stretched clip, file 1.3% off the song's tempo | +55.7 ms per minute | **0.0 ms per minute** |
+    | Start offset of a stretched clip at 1.2× / 1.013× / 0.8× | +15.8 / +1.2 / −25.5 ms | **0.0 / 0.0 / −0.2 ms** |
+    | Transposition by +12 / −2 / +7 semitones | | +1.1 / +3.4 / −0.2 cents, same length and level |
+    | An unstretched clip against its file | | −147 dBFS (untouched) |
+
+  - **Two upstream bugs, one patch:** the reader fed the stretcher a rounded number of input frames per block, which changes the ratio (the drift), and it primed the stretcher at speed 1 before the clip's speed was known, so the content lagged by the output latency times the change in speed (the offset).
+  - **Not measured yet:** the sound quality of the stretch itself (transients, artefacts), which is Phase 3's gate. Varying-ratio clips (`warp_markers`, 3% of the imported clips) still play at file speed.
+- **Automation (2026-12-05), in the document, the engine and the importer.**
+  - **In the document:** one `point` record per automation point (`target`, `param`, `time` in beats, `value`), so moving a point is a one-line diff. A parameter with points follows them in straight lines, held before the first and after the last. Targets: a track's `volume_db` and `pan`, a send's `level_db`, the master volume, and any parameter of a device's plugin. `song.automate(target, param, points)` replaces a curve.
+  - **Volumes ramp in straight lines of dB.** Tracktion ramps in fader position, so the compiler adds a point per dB of change (0.006 dB off at most).
+  - **Measured (`test_render.py`):**
+
+    | Check | Upstream Tracktion | Now |
+    |---|---|---|
+    | Track, group and master fader ramps against a straight line in dB | 0.12 to 0.29 dB off (trailing by 15 ms) | **0.004 to 0.019 dB** along the ramps |
+    | Pan sweep against the pan law | 0.53 dB off | **0.002 dB** |
+    | Send level ramp into an empty return | | 0.04 dB |
+    | A plugin parameter step: where the change begins | | **within 64 samples (0.8 ms)**, settled 1.3 ms later; exact against static renders on both sides |
+
+  - **Fork patch 0004:** Tracktion's fader takes the automated value at the start of each block and glides to it over 15 ms, so every ramp trails by that much. An automated fader or pan now reads its curve directly in 32-sample pieces.
+  - **Plugin parameters** are automated in the bridged plugin itself (Tracktion cannot see its parameters): curves are evaluated every 64 samples and sent to the helper as timed changes through two new arguments on `ph_process` and `ph_rt_process`. Offline, an automated chain is processed in 64-sample pieces, because many plugins apply a change only at a block boundary.
+  - **Gotchas:** JUCE reports a sample rate of 0 for the bridged processor, so the instance uses the rate it opened at. The playhead a plugin is given trails the audio it is processing by the plugin's reported latency; the curves are read that far ahead.
+  - **Import:** the 25 surveyed sets hold 122 automation envelopes besides the tempo and time-signature ones every set carries. **62 import** (25 send levels, 5 faders, 2 pans, 30 plugin parameters); 60 do not: 50 aim at Live's own devices and racks (one of them an AU plugin), 7 are plugin on/off or mode switches, and 3 aim at plugins that did not import.
+  - **Not measured or built yet:** send automation still goes through Tracktion's own glide (the 0.04 dB is on the sum, a weak test); realtime resolution for plugin parameters is the device block; curves between points are always straight lines.
+- **Not yet built:** the 6 behaviours above, warp markers, DAWproject export, stems for groups and returns, renders inside the live session, and restricting what sandboxed code can read (it can read any file the user can).
 
 ### Phase 3: Musical model (3 months)
 
@@ -603,6 +739,18 @@ Thresholds are proposals [I]; Phase 0 replaces them with measured baselines from
 | 3 | Delay compensation | byte-identical at 10–400 ms when clips start ≥ 1 s; degraded only for clips at t = 0 (no pre-roll room) | pass; see 3.1c |
 | 4 | Automation resolution | gain changes every sample on a pan ramp | pass (section 3.1c) |
 | 1, 2, 8–12 | track ramp, topology, sandbox, crash, stretch load, headless, clip launch | not yet run (headless rendering itself is proven by every probe above) | — |
+
+### 12.1b Engine-core gaps closed on the fork, 2026-11-21 (`daw_bench/tracktion_patches/`, `engine_bench.py`)
+
+The fork is upstream commit `e42d82f` plus two patches. Same machine, 48 kHz, before → after:
+
+| Gap | Upstream | Fork | Gate | How |
+|---|---|---|---|---|
+| Sinc resampling at 1:1 (`unity_src`) | residual −21 to −27 dBFS on noise (sincFast…sincBest) | **−164 dBFS**, the float32 file floor, for every quality | < −140: **pass** | Patch 0001: the sinc reader hands the source through when the ratio is exactly 1 |
+| Delay compensation at t = 0 (`pdc_t0`, 250 ms plugin latency) | −28 dBFS over the first 250 ms (−164 after 1 s) | **−164 dBFS from sample 0** | < −140: **pass** | Patch 0002. The cause was not missing pre-roll but an upstream bug: `NodeRenderContext::writeAudioBlock` dropped the frame offset of its view, so the wrong slice of one block was written whenever the latency was not a multiple of the block size (512 and 5,120 samples were exact; 100, 600 and 12,000 were not) |
+| Summing precision (`summing_64bit`, 100 tracks) | −126 dB re the sum | **−151.4 dB re the sum** | ≤ −140: **pass** | No patch. Tracktion already has double-precision summing at its mix points (`SettingID::use64Bit`, off as shipped), the design Live documents; the engine turns it on |
+
+Unchanged on the fork: offline speed 21.9x realtime (64 tracks × 30 s), 5 renders byte-identical, sincBest 96→48 kHz alias −141.8 dB. Both patches are upstream candidates; patch 0002 is a plain bug fix.
 
 Reading [I]: Tracktion is deterministic and fast enough offline. Its mix bus is 32-bit float, which is inaudible at −126 dB but below the spec, so the spec's 64-bit summing is a fork item alongside the sinc-at-1:1 bypass (section 3.1a). The 250 ms compensation residual turned out to be a start-of-timeline effect (section 3.1c).
 

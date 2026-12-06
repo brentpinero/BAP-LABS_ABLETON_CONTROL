@@ -1,0 +1,196 @@
+"""
+match.py — plays the test signal through one of the engine's own devices and measures it, so a
+clone can be compared with the recording of the Live device it stands in for.
+
+    through(kind, params, workdir)       the signal through a built-in device, as rendered by the engine
+    response_db(dry, wet)                frequency response from the sweep, at RESPONSE_HZ
+    step_levels_db(audio)                level of each of the ten stepped tones (a compressor's static curve)
+    null_dbfs(a, b)                      how far two recordings are from identical
+    lag(recording, reference)            samples by which a recording trails the signal
+
+    against_live(device, take)           one Live recording against the clone given the same input and settings
+
+    python daw_bench/device_match/match.py [device ...]      # scores every take; writes RESULTS.md
+
+Scoring against Live uses the references made by capture_refs.py (refs/, not committed). Each
+take is compared with the clone fed the dry track Live recorded in the same pass, at Live's
+sample rate, so the two can null. FROM_LIVE turns the text Live shows for each parameter into
+the clone's params; a device without an entry there has no clone to score yet.
+"""
+from __future__ import annotations
+
+import json
+import re
+import shutil
+import sys
+from pathlib import Path
+
+import numpy as np
+import soundfile as sf
+from scipy.signal import correlate
+
+HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE))
+sys.path.insert(0, str(HERE.parent.parent / "daw_project"))
+
+import render as rd  # noqa: E402
+import match_signal as signals  # noqa: E402
+from als_import import CHANNEL_MODES, EQ_TYPES  # noqa: E402
+from project import Project  # noqa: E402
+
+RESPONSE_HZ = np.geomspace(25.0, 18000.0, 96)
+BEATS = signals.SECONDS * 2                      # at 120 BPM
+
+
+def through(kind: str | None, params: dict | None, workdir: str | Path, name: str = "out", chain=None,
+            source: str | Path | None = None) -> np.ndarray:
+    """The test signal rendered through one built-in device (`kind` None: no device), or through
+    `chain`, a list of device `plugin`/`params` fields. Unity gain apart from the devices.
+    `source`: another recording to play instead of the signal, at its own sample rate."""
+    workdir = Path(workdir)
+    workdir.mkdir(parents=True, exist_ok=True)
+    rate, seconds, file = signals.RATE, signals.SECONDS, "signal.wav"
+    if source is not None:
+        info = sf.info(str(source))
+        rate, seconds, file = info.samplerate, info.frames / info.samplerate, f"source_{Path(source).parent.name}_{Path(source).name}"
+        shutil.copy(source, workdir / file)                    # always: a re-recorded take keeps its name
+    elif not (workdir / file).exists():
+        signals.write(workdir / file)
+    p = Project.new(tempo=120, sample_rate=rate)
+    with p.transaction("device_match", name):
+        p.set("project", pan_law="0+3")                      # a centred track passes at unity
+        track = p.add("track", name="signal")
+        p.add("clip", track=track, start=0, length=seconds * 2, type="audio", file=file)
+        devices = chain if chain is not None else ([] if kind is None else
+                                                    [{"plugin": {"format": "native", "kind": kind}, "params": params or {}}])
+        for device in devices:
+            p.add("device", track=track, **device)
+    r = rd.render_project(p, workdir, workdir / f"{name}.wav", seconds=seconds)
+    if not r["ok"]:
+        raise RuntimeError(r["error"])
+    return sf.read(r["output"], dtype="float64")[0]
+
+
+def null_dbfs(a: np.ndarray, b: np.ndarray) -> float:
+    n = min(len(a), len(b))
+    return float(20 * np.log10(np.max(np.abs(a[:n] - b[:n])) + 1e-30))
+
+
+def lag(recording: np.ndarray, reference: np.ndarray, within_s: float = 3.0) -> int:
+    """Samples by which `recording` trails `reference` (negative: it leads), from the first seconds.
+    (sandbox/fidelity.align does the same job for whole files, with the opposite sign.)"""
+    n = int(within_s * signals.RATE)
+    a, b = recording[:n].mean(axis=-1) if recording.ndim > 1 else recording[:n], \
+        reference[:n].mean(axis=-1) if reference.ndim > 1 else reference[:n]
+    return int(np.argmax(correlate(a, b, mode="full")) - (len(b) - 1))
+
+
+def response_db(dry: np.ndarray, wet: np.ndarray, channel: int = 0) -> np.ndarray:
+    """|wet / dry| in dB at RESPONSE_HZ, from the sweep section (a twelfth of an octave around each)."""
+    d, w = (np.fft.rfft(signals.cut(x, "sweep")[:, channel]) for x in (dry, wet))
+    hz = np.fft.rfftfreq(len(signals.cut(dry, "sweep")), 1 / signals.RATE)
+    out = []
+    for f in RESPONSE_HZ:
+        band = (hz >= f * 2 ** (-1 / 24)) & (hz <= f * 2 ** (1 / 24))
+        out.append(10 * np.log10(np.sum(np.abs(w[band]) ** 2) / np.sum(np.abs(d[band]) ** 2)))
+    return np.array(out)
+
+
+def step_levels_db(audio: np.ndarray, channel: int = 0) -> np.ndarray:
+    """Peak level in dBFS of each stepped tone, from the settled second half of each step."""
+    steps = signals.cut(audio, "steps")[:, channel]
+    half = signals.RATE // 2
+    return np.array([20 * np.log10(np.sqrt(2 * np.mean(steps[i * half + half // 2:(i + 1) * half - 1000] ** 2)) + 1e-30)
+                     for i in range(len(signals.STEP_DB))])
+
+
+# ---- against the recordings of Live ---------------------------------------------------------------
+REFS = HERE / "refs"
+PER_PASS = 12                                    # as in capture_refs: take n rode with dry_{n // 12}
+FULL_SCALE = 1.0 - 2.0 ** -23
+
+
+def unit(shown: str) -> float:
+    """The number in the text Live shows for a parameter, in Hz, dB, a plain ratio for %, or
+    -1..1 for a balance ("35L", "C", "50R")."""
+    shown = shown.strip()
+    if shown == "C":
+        return 0.0
+    if m := re.fullmatch(r"(\d+)([LR])", shown):
+        return (-1 if m.group(2) == "L" else 1) * int(m.group(1)) / 50.0
+    if shown.startswith("-inf"):
+        return -200.0
+    number = float(re.match(r"[-+]?[\d.]+", shown).group(0))
+    return number * 1000 if "kHz" in shown else number / 100 if shown.endswith("%") else number
+
+
+def utility_from_live(p: dict) -> dict:
+    """Output from its raw value v (-1..1) where the law is known (35 dB * v down to v = -0.5);
+    below that only the text Live shows, which is rounded to 0.1 dB (so about -45 dB is left)."""
+    on = lambda name: p[name][0] > 0.5                                    # noqa: E731
+    v = p["Output"][0]
+    gain_db = 35.0 * v if v >= -0.5 else unit(p["Output"][1])
+    return {"channel_mode": CHANNEL_MODES[int(p["Channel Mode"][0])], "invert_left": on("Left Inv"),
+            "invert_right": on("Right Inv"), "width": unit(p["Stereo Width"][1]), "mono": on("Mono"),
+            "bass_mono": on("Bass Mono"), "bass_mono_hz": unit(p["Bass Freq"][1]), "balance": unit(p["Balance"][1]),
+            "gain_db": float(gain_db), "mute": on("Mute"), "dc_filter": on("DC Filter")}
+
+
+def eq_from_live(p: dict) -> dict:
+    """From the raw values, not the rounded text: frequency is 10 Hz * 2200^v and Q is 0.1 * 180^v."""
+    bands = [{"type": EQ_TYPES[int(p[f"{i} Filter Type A"][0])], "hz": 10.0 * 2200.0 ** p[f"{i} Frequency A"][0],
+              "gain_db": p[f"{i} Gain A"][0], "q": 0.1 * 180.0 ** p[f"{i} Q A"][0]}
+             for i in range(1, 9) if p[f"{i} Filter On A"][0] > 0.5]
+    return {"bands": bands, "output_gain_db": p["Output"][0], "scale": p["Scale"][0], "adaptive_q": p["Adaptive Q"][0] > 0.5}
+
+
+FROM_LIVE = {"Utility": ("utility", utility_from_live), "EQ Eight": ("eq", eq_from_live)}
+
+
+def against_live(recorded: str, take: int, workdir: str | Path) -> dict:
+    """How far the clone is from one Live recording: what is left of (Live - clone), relative to
+    the recording (dB, lower is closer) and as a peak (dBFS), after the first half second.
+    `recorded` is the capture's name in capture_refs.DEVICES ("EQ Eight", "EQ Eight bands", ...)."""
+    folder = REFS / recorded.lower().replace(" ", "_")
+    meta = json.loads((folder / f"{take:03d}.json").read_text())
+    kind, convert = FROM_LIVE[meta["device"]]
+    live, rate = sf.read(folder / f"{take:03d}.wav", dtype="float64")
+    clone = through(kind, convert(meta["params"]), workdir, f"{kind}_{take:03d}", source=folder / f"dry_{take // PER_PASS:02d}.wav")
+    clone = np.clip(clone, -FULL_SCALE, FULL_SCALE)          # Live recorded to 24-bit files, which stop at full scale
+    n, skip = min(len(live), len(clone)), rate // 2
+    left = live[skip:n] - clone[skip:n]
+    return {"take": take, "set": {k: meta["params"][k][1] for k in meta["set"]}, "preset": meta.get("preset"),
+            "left_db": float(20 * np.log10(np.sqrt(np.mean(left ** 2)) / (np.sqrt(np.mean(live[skip:n] ** 2)) + 1e-30) + 1e-30)),
+            "peak_dbfs": float(20 * np.log10(np.max(np.abs(left)) + 1e-30))}
+
+
+SCORED = ("Utility", "Utility bass mono", "EQ Eight", "EQ Eight bands", "Utility in sets", "EQ Eight in sets")
+
+
+def label(row: dict) -> str:
+    if row["preset"]:
+        return f"a setting used {row['preset']['count']} times in the saved sets ({row['preset']['signature']})"
+    return ", ".join(f"{k} {v}" for k, v in row["set"].items()) or "as loaded"
+
+
+def main(argv: list) -> int:
+    work = REFS / "_work"
+    lines = ["# Clones against Live", "",
+             "What is left of (Live's recording - the clone's render of the same input), relative to the recording.",
+             "Made by `python daw_bench/device_match/match.py`; the recordings themselves are not committed.", ""]
+    for device in argv or sorted(SCORED):
+        folder = REFS / device.lower().replace(" ", "_")
+        rows = [against_live(device, int(f.stem), work) for f in sorted(folder.glob("[0-9]*.json")) if f.with_suffix(".wav").exists()]
+        if not rows:
+            continue
+        worst = max(r["left_db"] for r in rows)
+        lines += [f"## {device}: {len(rows)} takes, worst {worst:.1f} dB, median {float(np.median([r['left_db'] for r in rows])):.1f} dB", "",
+                  "| Take | Changed from the device as loaded | Left over (dB) | Peak (dBFS) |", "|---|---|---|---|"]
+        lines += [f"| {r['take']:03d} | {label(r)} | {r['left_db']:.1f} | {r['peak_dbfs']:.1f} |" for r in rows] + [""]
+    (HERE / "RESULTS.md").write_text("\n".join(lines))
+    print("\n".join(lines))
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main(sys.argv[1:]))

@@ -35,6 +35,10 @@ Results land in `refs/` (not committed): `live_probes.json`, and per device `par
 - Built and checked against theory only: `passthrough`, `utility`, `eq`. They are first versions:
   the width, balance and bass-mono laws of the utility and the EQ's filter shapes still have to
   be fitted to the Live recordings.
+- The importer (`daw_project/als_import.py`, `stand_in`) maps Utility, EQ Eight in stereo mode and
+  meters onto them: 281 of the 1,591 unplayable devices in the 25 surveyed sets now play.
 - Not recorded yet: nothing has been run against Live. Simpler (an instrument) is not in the capture.
+- The Max for Live devices in those sets are mostly a volume ducker (300 of 331), which needs a
+  stand-in of its own and is not in `capture_refs.py` yet; only the meters (20) pass through.
 - The capture uses a generic spread of settings. The settings actually used in imported sets
   are checked later, once the importer maps Live's stored values to these devices.

@@ -98,6 +98,50 @@ def _hex(element: Optional[ET.Element]) -> bytes:
     return bytes.fromhex("".join((element.text or "").split())) if element is not None else b""
 
 
+# ---- Live's own devices that the engine has a stand-in for (daw_engine/devices.h) ----------------
+EQ_TYPES = ("lowcut48", "lowcut12", "lowshelf", "bell", "notch", "highshelf", "highcut12", "highcut48")
+CHANNEL_MODES = ("left", "stereo", "right", "swap")
+ANALYSERS = ("swiss army meter", "span", "spectrumanalyzer", "tuner")    # they measure; the audio passes untouched
+
+
+def _on(element: ET.Element, path: str) -> bool:
+    return _v(element, path + "/Manual", "false") == "true"
+
+
+def _device_file(device: ET.Element) -> str:
+    """The file a Max for Live device was loaded from ("Some Device.amxd"), or ""."""
+    for path in ("SourceContext/Value/BranchSourceContext/OriginalFileRef/FileRef/Path",
+                 "PatchSlot/Value/MxPatchRef/FileRef/Path", "PatchSlot/Value/MxPatchRef/FileRef/Name"):
+        if value := _v(device, path):
+            return value.rsplit("/", 1)[-1]
+    return ""
+
+
+def stand_in(device: ET.Element, name: str) -> Optional[dict]:
+    """{"kind", "params"} of the engine device that stands in for one of Live's, or None where
+    there is none yet. The set stores real units (Hz, dB, linear gain), which carry straight over.
+    Not covered: Utility's mid/side balance and legacy gain, EQ Eight's left/right and mid/side modes."""
+    if any(a in name.lower() for a in ANALYSERS):
+        return {"kind": "passthrough", "params": {}}
+    if device.tag == "StereoGain" and _v(device, "MidSideBalanceOn", "false") == "false" and _v(device, "LegacyMode", "false") == "false":
+        return {"kind": "utility", "params": {
+            "channel_mode": CHANNEL_MODES[int(_f(device, "ChannelMode/Manual", 1))],
+            "invert_left": _on(device, "PhaseInvertL"), "invert_right": _on(device, "PhaseInvertR"),
+            "width": _f(device, "StereoWidth/Manual", 1.0), "mono": _on(device, "Mono"),
+            "bass_mono": _on(device, "BassMono"), "bass_mono_hz": _f(device, "BassMonoFrequency/Manual", 120.0),
+            "balance": _f(device, "Balance/Manual", 0.0), "gain_db": round(20.0 * math.log10(max(_f(device, "Gain/Manual", 1.0), 1e-9)), 4),
+            "mute": _on(device, "Mute"), "dc_filter": _on(device, "DcFilter")}}
+    if device.tag == "Eq8" and _v(device, "Mode", "0") == "0" and device.find("Bands.0/ParameterA") is not None:
+        bands = []
+        for band in (device.find(f"Bands.{i}/ParameterA") for i in range(8)):
+            if band is not None and _on(band, "IsOn"):
+                bands.append({"type": EQ_TYPES[int(_f(band, "Mode/Manual", 3))], "hz": _f(band, "Freq/Manual", 1000.0),
+                              "gain_db": _f(band, "Gain/Manual", 0.0), "q": _f(band, "Q/Manual", 0.7071)})
+        return {"kind": "eq", "params": {"output_gain_db": _f(device, "GlobalGain/Manual", 0.0),
+                                         "scale": _f(device, "Scale/Manual", 1.0), "bands": bands}}
+    return None
+
+
 class _Import:
     def __init__(self, path: Path, directory: Path):
         if path.stat().st_size == 0:
@@ -113,7 +157,7 @@ class _Import:
         self.report = {"creator": self.root.get("Creator"), "tracks": {}, "clips": {"midi": 0, "audio": 0},
                        "notes": 0, "missing_audio_files": 0,
                        "audio_needs": {"nothing": 0, "source_bpm": 0, "warp_markers": 0, "pitch": 0},
-                       "devices": {"plugin": 0, "placeholder": 0}, "placeholders": {}, "sends": 0,
+                       "devices": {"plugin": 0, "native": 0, "placeholder": 0}, "placeholders": {}, "sends": 0,
                        "automation_envelopes": 0,
                        "not_imported": {"session_clips": 0, "automation_envelopes": 0, "tempo_changes": False}}
 
@@ -160,8 +204,9 @@ class _Import:
                     walk(branches[0].find("DeviceChain/*/Devices"))
                     continue
                 fields = self.plugin(device)
-                self.report["devices"]["plugin" if "bundle" in fields["plugin"] else "placeholder"] += 1
-                if "bundle" not in fields["plugin"]:
+                kind = "plugin" if "bundle" in fields["plugin"] else "native" if fields["plugin"]["format"] == "native" else "placeholder"
+                self.report["devices"][kind] += 1
+                if kind == "placeholder":
                     why = fields["plugin"]["name"]
                     self.report["placeholders"][why] = self.report["placeholders"].get(why, 0) + 1
                 self.project.add("device", id=f"{prefix}{order}", track=owner, order=float(order), **fields)
@@ -173,7 +218,8 @@ class _Import:
         walk(chain)
 
     def plugin(self, device: ET.Element) -> dict:
-        """Fields for one Live device: a playable plugin, or a switched-off placeholder."""
+        """Fields for one Live device: a playable plugin, one of the engine's own devices standing
+        in for it, or a switched-off placeholder."""
         on = _v(device, "On/Manual", "true") == "true"
         info = device.find("PluginDesc/Vst3PluginInfo")
         if info is not None:
@@ -197,6 +243,9 @@ class _Import:
             what = {"format": "au", "name": _v(device, "PluginDesc/AuPluginInfo/Name", "")}
         else:
             what = {"format": "live", "name": device.tag}  # Live's own device, or a rack of parallel chains
+        if found := stand_in(device, _device_file(device) if device.tag.startswith("MxDevice") else what["name"]):
+            return {"plugin": {"format": "native", "kind": found["kind"], "was": what["name"]},
+                    "params": found["params"], "enabled": on}
         return {"plugin": what, "enabled": False, "was_enabled": on}
 
     # ---- clips ----------------------------------------------------------------------------
@@ -392,6 +441,7 @@ def survey(paths: List[str], out: str | Path) -> dict:
              "midi_clips": sum(r["clips"]["midi"] for r in reports), "audio_clips": sum(r["clips"]["audio"] for r in reports),
              "notes": sum(r["notes"] for r in reports), "sends": sum(r["sends"] for r in reports),
              "plugin_devices": sum(r["devices"]["plugin"] for r in reports),
+             "native_devices": sum(r["devices"]["native"] for r in reports),
              "placeholder_devices": sum(r["devices"]["placeholder"] for r in reports),
              "audio_clips_that_play_as_they_are": sum(r["audio_needs"]["nothing"] for r in reports),
              "audio_clips_needing_stretch": sum(r["audio_needs"]["source_bpm"] for r in reports),

@@ -166,7 +166,7 @@ def test_plugins_become_devices_with_state_and_the_rest_placeholders(imported):
     assert (kick[0]["enabled"], kick[0]["was_enabled"], kick[2]["was_enabled"]) == (False, True, False)
     assert p.query("device", track="t12")[0]["plugin"] == {"format": "vst3", "name": "Not Installed", "missing": True}
     assert p.query("device", track="project")[0]["plugin"] == {"format": "live", "name": "Limiter"}
-    assert report["devices"] == {"plugin": 1, "placeholder": 4}
+    assert report["devices"] == {"plugin": 1, "native": 0, "placeholder": 4}
     assert report["placeholders"] == {"Compressor2": 1, "Eq8": 1, "Not Installed": 1, "Limiter": 1}
 
 

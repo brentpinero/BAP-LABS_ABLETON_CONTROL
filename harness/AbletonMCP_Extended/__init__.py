@@ -8,6 +8,11 @@
 from __future__ import absolute_import, print_function, unicode_literals
 
 from _Framework.ControlSurface import ControlSurface
+try:
+    from . import mirror_commands
+except Exception:                      # a missing or broken file must not take the whole script down
+    class mirror_commands(object):
+        READS, WRITES = {}, {}
 import socket
 import json
 import threading
@@ -187,8 +192,14 @@ class AbletonMCPExtended(ControlSurface):
         }
 
         try:
+            # Copying the open set and adding to it (mirror_commands.py), on Live's main thread
+            if command_type in mirror_commands.READS or command_type in mirror_commands.WRITES:
+                handler = mirror_commands.READS.get(command_type) or mirror_commands.WRITES[command_type]
+                return self._run_on_main_thread(lambda: handler(self, params),
+                                                float(params.get("timeout", 30.0)))
+
             # Read-only commands (can run on any thread)
-            if command_type == "get_session_info":
+            elif command_type == "get_session_info":
                 response["result"] = self._get_session_info()
             elif command_type == "get_track_info":
                 track_index = params.get("track_index", 0)
@@ -626,6 +637,27 @@ class AbletonMCPExtended(ControlSurface):
             response["message"] = str(e)
 
         return response
+
+    def _run_on_main_thread(self, work, timeout=30.0):
+        """Runs work() on Live's main thread and returns the reply for the client."""
+        replies = queue.Queue()
+
+        def task():
+            try:
+                replies.put({"status": "success", "result": work()})
+            except Exception as e:
+                self.log_message("Error in main thread task: " + str(e))
+                self.log_message(traceback.format_exc())
+                replies.put({"status": "error", "message": str(e)})
+
+        try:
+            self.schedule_message(0, task)
+        except AssertionError:
+            task()
+        try:
+            return replies.get(timeout=timeout)
+        except queue.Empty:
+            return {"status": "error", "message": "Timeout waiting for operation"}
 
     # =========================================================================
     # Original command implementations

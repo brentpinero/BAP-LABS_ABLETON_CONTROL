@@ -121,7 +121,7 @@ def stand_in(device: ET.Element, name: str) -> Optional[dict]:
     """{"kind", "params"} of the engine device that stands in for one of Live's, or None where
     there is none yet. The set stores real units (Hz, dB, linear gain), which carry straight over.
     Not covered: Utility's mid/side balance and legacy gain, EQ Eight's left/right and mid/side modes."""
-    if any(a in name.lower() for a in ANALYSERS):
+    if any(name.lower() == a or name.lower().startswith(a + " ") for a in ANALYSERS):     # the name, or "<name> 5.3.amxd"
         return {"kind": "passthrough", "params": {}}
     if device.tag == "StereoGain" and _v(device, "MidSideBalanceOn", "false") == "false" and _v(device, "LegacyMode", "false") == "false":
         return {"kind": "utility", "params": {

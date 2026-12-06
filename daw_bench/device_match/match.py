@@ -60,7 +60,8 @@ def null_dbfs(a: np.ndarray, b: np.ndarray) -> float:
 
 
 def lag(recording: np.ndarray, reference: np.ndarray, within_s: float = 3.0) -> int:
-    """Samples by which `recording` trails `reference` (negative: it leads), from the first seconds."""
+    """Samples by which `recording` trails `reference` (negative: it leads), from the first seconds.
+    (sandbox/fidelity.align does the same job for whole files, with the opposite sign.)"""
     n = int(within_s * signals.RATE)
     a, b = recording[:n].mean(axis=-1) if recording.ndim > 1 else recording[:n], \
         reference[:n].mean(axis=-1) if reference.ndim > 1 else reference[:n]

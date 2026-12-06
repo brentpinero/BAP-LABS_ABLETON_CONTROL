@@ -135,7 +135,8 @@ def capture_device(client, device: str, spec: dict, signal: Path, out: Path, log
     from stem_ablation import capture_batch
 
     out.mkdir(parents=True, exist_ok=True)
-    probe = _add_source(client, TRACK_PREFIX + "probe", signal, device)
+    probe = int(client.send("create_track", {"kind": "audio", "index": -1, "name": TRACK_PREFIX + "probe"})["index"])
+    client.send("insert_device", {"track_index": probe, "name": device})
     described = client.send("get_parameter_displays", {"track_index": probe, "device_index": 0, "points": 17})
     client.send("delete_track", {"track_index": probe})
     (out / "parameters.json").write_text(json.dumps(described, indent=1))

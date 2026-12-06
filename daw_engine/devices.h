@@ -4,7 +4,7 @@
 
       Dsp            one effect: built from {name: value} in real units, processes stereo in place
       NativeDevice   the one Tracktion plugin type that carries any of them (state: kind, params)
-      make / known   the kinds by name
+      make, problem  a device by the name of its kind; what is wrong with a kind or its params
 
     Kinds:
       passthrough    leaves the audio alone (analysers, meters)
@@ -115,8 +115,17 @@ struct Passthrough : Dsp
 //         gain_db, dc_filter, mute.  Applied in that order.
 struct Utility : Dsp
 {
+    enum class Mode { stereo, left, right, swap, unknown };
+
+    static Mode modeOf (const juce::var& p)
+    {
+        const auto name = text (p, "channel_mode", "stereo");
+        return name == "stereo" ? Mode::stereo : name == "left" ? Mode::left : name == "right" ? Mode::right
+             : name == "swap" ? Mode::swap : Mode::unknown;
+    }
+
     Utility (double rate, const juce::var& p)
-        : mode (text (p, "channel_mode", "stereo")), invertLeft (flag (p, "invert_left", false)),
+        : mode (modeOf (p)), invertLeft (flag (p, "invert_left", false)),
           invertRight (flag (p, "invert_right", false)), mono (flag (p, "mono", false)),
           bassMono (flag (p, "bass_mono", false)), dcFilter (flag (p, "dc_filter", false)),
           width (number (p, "width", 1.0)),
@@ -134,9 +143,9 @@ struct Utility : Dsp
         for (int i = 0; i < n; ++i)
         {
             double l = left[i], r = right[i];
-            if (mode == "left")        r = l;
-            else if (mode == "right")  l = r;
-            else if (mode == "swap")   std::swap (l, r);
+            if (mode == Mode::left)        r = l;
+            else if (mode == Mode::right)  l = r;
+            else if (mode == Mode::swap)   std::swap (l, r);
             if (invertLeft)   l = -l;
             if (invertRight)  r = -r;
             double mid = 0.5 * (l + r), side = mono ? 0.0 : 0.5 * (l - r) * width;
@@ -156,7 +165,7 @@ struct Utility : Dsp
         }
     }
 
-    const juce::String mode;
+    const Mode mode;
     const bool invertLeft, invertRight, mono, bassMono, dcFilter;
     const double width, gain;
     double leftGain = 1, rightGain = 1, dcCoeff = 0, dcX[2] = { 0, 0 }, dcY[2] = { 0, 0 };
@@ -218,11 +227,6 @@ struct Eq : Dsp
 };
 
 //==============================================================================
-inline bool known (const juce::String& kind)
-{
-    return kind == "passthrough" || kind == "utility" || kind == "eq";
-}
-
 inline std::unique_ptr<Dsp> make (const juce::String& kind, double rate, const juce::var& params)
 {
     if (kind == "utility")      return std::make_unique<Utility> (rate, params);
@@ -234,11 +238,13 @@ inline std::unique_ptr<Dsp> make (const juce::String& kind, double rate, const j
 // What is wrong with a device's params, or empty. Checked before a render starts.
 inline juce::String problem (const juce::String& kind, const juce::var& params)
 {
-    if (! known (kind))
+    if (make (kind, 48000.0, params) == nullptr)
         return "no built-in device called " + kind;
     if (kind == "eq")
         if (const auto bad = Eq (48000.0, params).unknown; bad.isNotEmpty())
             return "eq has no band type " + bad;
+    if (kind == "utility" && Utility::modeOf (params) == Utility::Mode::unknown)
+        return "utility has no channel mode " + text (params, "channel_mode", "");
     return {};
 }
 
@@ -261,6 +267,7 @@ public:
     void initialise (const te::PluginInitialisationInfo& info) override
     {
         dsp = make (state["kind"].toString(), info.sampleRate, juce::JSON::parse (state["params"].toString()));
+        scratch.resize ((size_t) juce::jmax (1, info.blockSizeSamples));        // no allocation while playing
     }
 
     void deinitialise() override {}
@@ -274,7 +281,9 @@ public:
         float* left = buffer.getWritePointer (0, fc.bufferStartSample);
         if (buffer.getNumChannels() > 1)
             return dsp->process (left, buffer.getWritePointer (1, fc.bufferStartSample), n);
-        scratch.assign (left, left + n);                     // a mono buffer: both sides are the one channel
+        if ((size_t) n > scratch.size())
+            scratch.resize ((size_t) n);
+        std::copy (left, left + n, scratch.begin());         // a mono buffer: both sides are the one channel
         dsp->process (left, scratch.data(), n);
     }
 

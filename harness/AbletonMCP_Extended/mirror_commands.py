@@ -95,13 +95,14 @@ def _mixer(track):
             "sends": [s.value for s in _get(mixer, "sends", ()) or ()]}
 
 
-def _track(song, track, kind, params, with_clips, with_notes):
+def _track(tracks, track, kind, params, with_clips, with_notes):
+    # `tracks`: list(song.tracks), fetched once by the caller
     out = {"kind": kind, "name": track.name, "color": _get(track, "color"),
            "mute": bool(_get(track, "mute", False)), "solo": bool(_get(track, "solo", False)),
            "arm": bool(_get(track, "arm", False)), "mixer": _mixer(track),
            "devices": [_device(d, params) for d in track.devices]}
     if kind in ("regular", "group"):
-        out["group"] = _index_in(song.tracks, _get(track, "group_track"))
+        out["group"] = _index_in(tracks, _get(track, "group_track"))
         out["midi"] = bool(_get(track, "has_midi_input", False))
         out["frozen"] = bool(_get(track, "is_frozen", False))
         if kind == "group":
@@ -133,12 +134,12 @@ def get_set_snapshot(ctx, params):
     out = {"tempo": song.tempo,
            "time_sig": [song.signature_numerator, song.signature_denominator],
            "file_path": set_file_path(ctx), "track_count": len(tracks), "first": first,
-           "tracks": [dict(_track(song, t, "group" if _get(t, "is_foldable", False) else "regular",
+           "tracks": [dict(_track(tracks, t, "group" if _get(t, "is_foldable", False) else "regular",
                                   detail, with_clips, with_notes), index=i)
                       for i, t in enumerate(tracks) if first <= i < last]}
     if first == 0:
-        out["returns"] = [_track(song, t, "return", detail, False, False) for t in song.return_tracks]
-        out["master"] = _track(song, song.master_track, "master", detail, False, False)
+        out["returns"] = [_track(tracks, t, "return", detail, False, False) for t in song.return_tracks]
+        out["master"] = _track(tracks, song.master_track, "master", detail, False, False)
     return out
 
 
@@ -146,7 +147,7 @@ def get_user_state(ctx, params):
     """Everything a delivery must leave exactly as it found it: what is selected and shown,
     the transport, and which tracks are armed or soloed. Compared before and after."""
     song, app = ctx._song, ctx.application()
-    view, shown = song.view, _get(app, "view")
+    view, shown, tracks = song.view, _get(app, "view"), list(song.tracks)
     detail = _get(view, "detail_clip")
     visible = {}
     for name in ("Session", "Arranger", "Detail", "Detail/Clip", "Detail/DeviceChain", "Browser"):
@@ -160,9 +161,9 @@ def get_user_state(ctx, params):
             "playing": bool(song.is_playing), "position": song.current_song_time,
             "record": bool(_get(song, "record_mode", False)), "loop": bool(_get(song, "loop", False)),
             "tempo": song.tempo,
-            "armed": [i for i, t in enumerate(song.tracks) if _get(t, "arm", False)],
-            "soloed": [i for i, t in enumerate(song.tracks) if _get(t, "solo", False)],
-            "track_count": len(song.tracks), "can_undo": bool(_get(song, "can_undo", False))}
+            "armed": [i for i, t in enumerate(tracks) if _get(t, "arm", False)],
+            "soloed": [i for i, t in enumerate(tracks) if _get(t, "solo", False)],
+            "track_count": len(tracks), "can_undo": bool(_get(song, "can_undo", False))}
 
 
 def get_parameter_displays(ctx, params):
@@ -219,9 +220,10 @@ def _keeping_selection(ctx, params, work):
 
 
 def _describe(song, index):
-    track = song.tracks[index]
-    return {"index": index, "name": track.name, "group": _index_in(song.tracks, _get(track, "group_track")),
-            "arm": bool(_get(track, "arm", False)), "track_count": len(song.tracks)}
+    tracks = list(song.tracks)
+    track = tracks[index]
+    return {"index": index, "name": track.name, "group": _index_in(tracks, _get(track, "group_track")),
+            "arm": bool(_get(track, "arm", False)), "track_count": len(tracks)}
 
 
 def create_track(ctx, params):
@@ -284,7 +286,9 @@ def fill_track(ctx, params):
         notes = 0
         for spec in params.get("clips", ()):
             track.create_midi_clip(spec["start"], spec["length"])
-            clip = next(c for c in track.arrangement_clips if abs(c.start_time - spec["start"]) < 0.01)
+            clip = next((c for c in track.arrangement_clips if abs(c.start_time - spec["start"]) < 0.01), None)
+            if clip is None:
+                raise RuntimeError("Live made no clip at beat %s" % spec["start"])
             if "name" in spec:
                 clip.name = spec["name"]
             if spec.get("notes"):
@@ -315,19 +319,26 @@ def batch(ctx, params):
     {"commands": [{"type", "params"}]}; stops at the first failure and says which."""
     song = ctx._song
     step = params.get("undo_step", True) and hasattr(song, "begin_undo_step")
-    results = []
+
+    def work():
+        results = []
+        for n, command in enumerate(params.get("commands", ())):
+            handler = WRITES.get(command.get("type")) or READS.get(command.get("type"))
+            if handler is None or handler in (batch, undo):
+                raise ValueError("command %d: %r cannot run in a batch" % (n, command.get("type")))
+            try:
+                results.append(handler(ctx, command.get("params", {})))
+            except Exception as e:
+                raise RuntimeError("command %d (%s): %s" % (n, command.get("type"), e or type(e).__name__))
+        return results
+
     if step:
         song.begin_undo_step()
     try:
-        for n, command in enumerate(params.get("commands", ())):
-            handler = WRITES.get(command.get("type")) or READS.get(command.get("type"))
-            if handler is None or handler is batch:
-                raise ValueError("command %d: %r cannot run in a batch" % (n, command.get("type")))
-            results.append(handler(ctx, command.get("params", {})))
+        return {"results": _keeping_selection(ctx, params, work), "undo_step": bool(step)}
     finally:
         if step:
             song.end_undo_step()
-    return {"results": results, "undo_step": bool(step)}
 
 
 READS = {"get_set_snapshot": get_set_snapshot, "get_user_state": get_user_state,

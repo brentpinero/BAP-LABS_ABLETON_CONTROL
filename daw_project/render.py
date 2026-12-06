@@ -31,13 +31,13 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 sys.path.insert(0, str(ROOT))
 
-from project import Project, ProjectError, blob_path, get_blob  # noqa: E402
+from project import NATIVE_KINDS, Project, ProjectError, blob_path, get_blob  # noqa: E402
 
 ENGINE = ROOT / "build/daw_engine/daw_engine_artefacts/Release/daw_engine"      # daw_engine/CMakeLists.txt
 REPLY = "@@ "         # the engine's answers on stdout start with this (it also logs there)
 HELPER = Path(os.environ.get("PLUGHOST_HELPER") or ROOT / "build/host_rs/PlughostHelper.app/Contents/MacOS/plughost-helper")
 PLUGIN_FIELDS = ("format", "bundle", "class_name", "au")
-NATIVE_KINDS = ("passthrough", "utility", "eq")         # the engine's own devices (daw_engine/devices.h)
+
 BUS_MAKEUP_DB = 20.0 * math.log10(math.sqrt(2.0))      # undoes the -3 dB pan law at centre
 SILENT_DB = -100.0    # as low as a fader goes in automation
 LOUDEST_DB = 24.0     # and as high

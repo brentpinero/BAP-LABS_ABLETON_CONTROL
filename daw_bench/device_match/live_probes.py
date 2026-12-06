@@ -26,25 +26,27 @@ HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 sys.path.insert(0, str(HERE.parent.parent / "harness"))
 
-from capture_refs import REFS, require_scratch_set  # noqa: E402
+from capture_refs import REFS, _delete_tracks, require_scratch_set  # noqa: E402
 
 PREFIX = "PROBE "
 WATCHED = ("selected_track", "detail_clip", "focused_view", "visible", "playing", "position", "record",
            "loop", "tempo", "armed", "soloed")
 
 
-def changed(before: dict, after: dict, shift_from: int | None = None) -> list:
-    """The watched parts of the user's state that differ. A track added at `shift_from` moves
-    the ones after it down a place, which is not a change to what is selected or armed."""
-    def moved(i):
-        return i + 1 if shift_from is not None and isinstance(i, int) and i >= shift_from else i
-    expect = dict(before, selected_track=moved(before["selected_track"]),
-                  armed=[moved(i) for i in before["armed"]], soloed=[moved(i) for i in before["soloed"]])
-    return [k for k in WATCHED if expect.get(k) != after.get(k)]
+def changed(before: dict, after: dict) -> list:
+    """The watched parts of the user's state that differ."""
+    return [k for k in WATCHED if before.get(k) != after.get(k)]
 
 
 def run(client) -> dict:
     require_scratch_set(client)
+    try:
+        return _probe(client)
+    finally:
+        _delete_tracks(client, PREFIX)                       # whatever happened, leave nothing behind
+
+
+def _probe(client) -> dict:
     out = {"api": client.send("probe_api")}
     snap = client.send("get_set_snapshot", {"params": "none"})
     group = next((t for t in snap["tracks"] if t["kind"] == "group"), None)
@@ -105,12 +107,6 @@ def run(client) -> dict:
         times.append((time.perf_counter() - t0) * 1000)
     out["snapshot_ms"] = {"median": round(sorted(times)[2], 1), "worst": round(max(times), 1),
                           "tracks": snap["track_count"], "note": "an empty set; time it on a real one, read-only"}
-
-    # tidy up
-    tracks = client.send("get_set_snapshot", {"params": "none", "clips": False})["tracks"]
-    for t in sorted(tracks, key=lambda t: -t["index"]):
-        if t["name"].startswith(PREFIX):
-            client.send("delete_track", {"track_index": t["index"]})
     return out
 
 

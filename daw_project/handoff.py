@@ -42,8 +42,8 @@ def _midi_tracks(project: Project, only: Optional[Iterable[str]] = None) -> List
                  for c in project.query("clip", track=track["id"], type="midi") if not c.get("mute", False)]
         if clips:
             found.append({"track": track, "clips": clips})
-    if wanted is not None and len(found) < len(wanted):
-        have = {f["track"]["id"].lower() for f in found} | {f["track"]["name"].lower() for f in found}
+    have = {f["track"]["id"].lower() for f in found} | {f["track"]["name"].lower() for f in found}
+    if wanted is not None and wanted - have:
         raise ProjectError(f"no MIDI to hand off on: {sorted(wanted - have)}")
     return found
 
@@ -83,16 +83,17 @@ def export_midi(project: Project, out_dir: str | Path, only: Optional[Iterable[s
         return track
 
     entries = _midi_tracks(project, only)
+    parts = [part(entry) for entry in entries]
     written = {}
     for n, entry in enumerate(entries):
         file = mido.MidiFile(type=1, ticks_per_beat=TICKS_PER_BEAT)
-        file.tracks += [conductor(), part(entry)]
+        file.tracks += [conductor(), parts[n]]
         safe = "".join(c if c.isalnum() or c in " -_" else "_" for c in entry["track"]["name"]).strip() or "track"
         path = out_dir / f"{n + 1:02d} {safe}.mid"
         file.save(str(path))
         written[entry["track"]["name"]] = str(path)
     song = mido.MidiFile(type=1, ticks_per_beat=TICKS_PER_BEAT)
-    song.tracks += [conductor(), *(part(entry) for entry in entries)]
+    song.tracks += [conductor(), *parts]
     song.save(str(out_dir / "song.mid"))
     return {"song": str(out_dir / "song.mid"), "tracks": written,
             "notes": sum(len(item["notes"]) for entry in entries for item in entry["clips"])}
@@ -157,12 +158,13 @@ if __name__ == "__main__":
         sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "harness"))
         from live_client import LiveClient
         chosen = sys.argv[3:] or None
-        plan = _midi_tracks(Project.load(sys.argv[2]), chosen)
+        loaded = Project.load(sys.argv[2])
+        plan = _midi_tracks(loaded, chosen)
         print("This will ADD these tracks to the set open in Live (nothing existing is changed):")
         for e in plan:
             print(f"   AI {e['track']['name']}: {len(e['clips'])} clips, {sum(len(i['notes']) for i in e['clips'])} notes")
         if input("Send? [y/N] ").strip().lower() == "y":
             with LiveClient() as client:
-                print(push_to_live(Project.load(sys.argv[2]), client, chosen))
+                print(push_to_live(loaded, client, chosen))
     else:
         raise SystemExit(__doc__)

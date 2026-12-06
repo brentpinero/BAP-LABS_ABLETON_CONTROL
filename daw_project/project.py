@@ -56,6 +56,7 @@ from typing import Any, Dict, Iterator, List, NamedTuple, Optional
 
 FORMAT = 1
 FILE = "project.jsonl"
+NATIVE_KINDS = ("passthrough", "utility", "eq")     # the engine's own devices (daw_engine/devices.h)
 HISTORY = "history.jsonl"       # undo/redo stacks; local working state, safe to delete or gitignore
 HISTORY_LIMIT = 200
 # what automation points may drive, per kind of target (a device: any parameter of its plugin)

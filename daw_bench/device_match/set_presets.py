@@ -1,0 +1,135 @@
+"""
+set_presets.py — the settings of Live's own devices that saved sets actually use, written out as
+Live preset files so capture_refs.py can record Live at exactly those settings.
+
+    python daw_bench/device_match/set_presets.py sets.txt            # count them (prints a table)
+    python daw_bench/device_match/set_presets.py sets.txt --write    # and write the presets
+    python daw_bench/device_match/set_presets.py --remove            # take the presets out again
+
+`sets.txt` lists .als paths, one per line. A setting is a device's whole state apart from what
+only the screen cares about (signature()), so two devices that sound the same count once.
+A preset file (.adv) is the device's own XML from the set, gzipped under the set's <Ableton>
+header; Live loads it from the User Library like any preset. They go in one folder,
+"<User Library>/Presets/Audio Effects/DM device match", named by class and signature only (no
+set or track names), with an index in refs/set_presets.json. Nothing here reads Ableton's code.
+"""
+from __future__ import annotations
+
+import copy
+import gzip
+import hashlib
+import json
+import shutil
+import sys
+import xml.etree.ElementTree as ET
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+REFS = HERE / "refs"
+FOLDER_NAME = "DM device match"
+USER_LIBRARY = Path.home() / "Music" / "Ableton" / "User Library"
+
+# Live's class name -> the device's name in Live's browser
+CLASSES = {"Compressor2": "Compressor", "GlueCompressor": "Glue Compressor", "Saturator": "Saturator", "Roar": "Roar",
+           "Reverb": "Reverb", "Amp": "Amp", "Echo": "Echo", "MultibandDynamics": "Multiband Dynamics",
+           "AutoFilter2": "Auto Filter", "AutoFilter": "Auto Filter (old)", "GrainDelay": "Grain Delay",
+           "FilterDelay": "Filter Delay", "Eq8": "EQ Eight", "StereoGain": "Utility", "OriginalSimpler": "Simpler",
+           "MxDeviceAudioEffect": "Max Audio Effect"}
+
+# State that does not change the sound: ids, what is folded or selected on screen, names, automation hooks.
+SCREEN_ONLY = {"LomId", "LomIdView", "IsExpanded", "BreakoutIsExpanded", "Pointee", "LastSelectedTimeableIndex",
+               "LastSelectedClipEnvelopeIndex", "LastPresetRef", "LockedScripts", "IsFolded", "ShouldShowPresetName",
+               "UserName", "Annotation", "SourceContext", "ViewData", "OverwriteProtectionNumber", "SpectrumAnalyzer",
+               "SelectedBand", "EditMode", "AutomationTarget", "ModulationTarget", "MidiControllerRange",
+               "MidiCCOnOffThresholds", "UpperDisplayString", "LowerDisplayString", "AuditionOnOff", "On",
+               "ModulationSourceCount", "ParametersListWrapper", "BranchSourceContext", "SideListen"}
+
+
+def signature(device: ET.Element) -> str:
+    """Eight hex digits that are the same for two devices exactly when their sounding state is."""
+    parts: list = []
+
+    def walk(element: ET.Element, path: str) -> None:
+        for child in element:
+            if child.tag in SCREEN_ONLY:
+                continue
+            here = f"{path}/{child.tag}"
+            if child.get("Value") is not None:
+                parts.append(f"{here}={child.get('Value')}")
+            if child.text and child.text.strip():                # binary state (Max devices, samples)
+                parts.append(f"{here}#{hashlib.sha1(''.join(child.text.split()).encode()).hexdigest()[:12]}")
+            walk(child, here)
+    walk(device, "")
+    return hashlib.sha1("\n".join(parts).encode()).hexdigest()[:8]
+
+
+def distinct(set_paths: list, classes=CLASSES) -> dict:
+    """{class: {signature: {"count", "on", "device" (one example element), "header" (its set's <Ableton> attributes)}}}"""
+    found: dict = {name: {} for name in classes}
+    for path in set_paths:
+        root = ET.parse(gzip.open(path)).getroot()
+        for name in classes:
+            for device in root.iter(name):
+                entry = found[name].setdefault(signature(device), {"count": 0, "on": 0, "device": device, "header": dict(root.attrib)})
+                entry["count"] += 1
+                entry["on"] += device.find("On/Manual") is not None and device.find("On/Manual").get("Value") == "true"
+    return found
+
+
+def preset_bytes(device: ET.Element, header: dict) -> bytes:
+    """The .adv file for one device: switched on, under the header of the set it came from."""
+    device = copy.deepcopy(device)
+    if (on := device.find("On/Manual")) is not None:
+        on.set("Value", "true")
+    root = ET.Element("Ableton", header)
+    root.append(device)
+    return gzip.compress(b'<?xml version="1.0" encoding="UTF-8"?>\n' + ET.tostring(root, encoding="utf-8"))
+
+
+def folder(user_library: Path = USER_LIBRARY) -> Path:
+    return user_library / "Presets" / "Audio Effects" / FOLDER_NAME
+
+
+def write(found: dict, user_library: Path = USER_LIBRARY, skip_unused: bool = True) -> list:
+    """Writes one preset per setting and the index; returns the index ([{class, device, signature, count, on, file}])."""
+    out = folder(user_library)
+    out.mkdir(parents=True, exist_ok=True)
+    index = []
+    for name, settings in found.items():
+        for sig, entry in sorted(settings.items(), key=lambda kv: -kv[1]["count"]):
+            if skip_unused and entry["on"] == 0:
+                continue                                         # only ever switched off: it never sounds
+            file = out / f"{name} {sig}.adv"
+            file.write_bytes(preset_bytes(entry["device"], entry["header"]))
+            index.append({"class": name, "device": CLASSES[name], "signature": sig, "count": entry["count"],
+                          "on": entry["on"], "file": file.name})
+    REFS.mkdir(parents=True, exist_ok=True)
+    (REFS / "set_presets.json").write_text(json.dumps(index, indent=1))
+    return index
+
+
+def remove(user_library: Path = USER_LIBRARY) -> bool:
+    out = folder(user_library)
+    if out.is_dir():
+        shutil.rmtree(out)
+        return True
+    return False
+
+
+def main(argv: list) -> int:
+    if argv == ["--remove"]:
+        print("removed" if remove() else "nothing to remove", folder())
+        return 0
+    paths = [line.strip() for line in Path(argv[0]).read_text().splitlines() if line.strip()]
+    found = distinct(paths)
+    for name, settings in found.items():
+        counts = sorted((e["count"] for e in settings.values()), reverse=True)
+        print(f"{CLASSES[name]:20s} {sum(counts):4d} devices, {len(counts):3d} settings, the commonest: {counts[:6]}")
+    if "--write" in argv:
+        index = write(found)
+        print(f"wrote {len(index)} presets to {folder()}")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main(sys.argv[1:]))

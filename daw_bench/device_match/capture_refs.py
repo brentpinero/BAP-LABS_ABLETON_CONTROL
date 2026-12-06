@@ -29,6 +29,7 @@ sys.path.insert(0, str(HERE))
 sys.path.insert(0, str(HERE.parent.parent / "harness"))
 
 import match_signal as signals  # noqa: E402
+import set_presets  # noqa: E402
 
 REFS = HERE / "refs"
 PER_PASS = 12                       # devices recorded at once (one more track carries the dry signal)
@@ -40,6 +41,8 @@ TRACK_PREFIX = "DM "
 # does not have is skipped and reported. `budget` caps the recordings per device. An entry may
 # name its `device` to record the same one again around a different base, and may list `takes`
 # outright ({name: fraction, or the choice's number for a switch}) instead of a focus.
+# "<device> in sets" entries (added below) record the settings saved sets actually use, loaded
+# from the preset files set_presets.py wrote.
 def _eq_band_takes() -> list:
     """Band 3 alone (the others sit at 0 dB and pass the sound untouched): every filter type at
     several gains and Qs, with and without Adaptive Q, so each one's exact rule can be solved."""
@@ -96,6 +99,9 @@ DEVICES = {     # names as Live 12.4 shows them (read on 2026-12-06)
     "Grain Delay": {"focus": ["Frequency", "Pitch", "Spray", "Random", "Feedback", "DryWet", "Beat Delay"], "budget": 12},
     "Filter Delay": {"focus": ["1 Filter Freq", "1 Feedback", "2 Filter Freq", "2 Feedback", "3 Feedback", "Dry"], "budget": 12},
 }
+
+
+DEVICES.update({f"{name} in sets": {"device": name, "presets": cls} for cls, name in set_presets.CLASSES.items()})
 
 
 class NotScratch(Exception):
@@ -164,19 +170,35 @@ def _delete_tracks(client, prefix: str = TRACK_PREFIX) -> None:
             client.send("delete_track", {"track_index": t["index"]})
 
 
+def preset_takes(client, cls: str) -> list:
+    """The presets set_presets.py wrote for one class, each with the browser address Live gives it."""
+    index = [e for e in json.loads((REFS / "set_presets.json").read_text()) if e["class"] == cls]
+    listing = client.send("get_browser_items_at_path", {"path": "user_library/Presets/Audio Effects/" + set_presets.FOLDER_NAME})
+    uris = {Path(item["name"]).stem: item["uri"] for item in listing["items"]}
+    absent = [e["file"] for e in index if Path(e["file"]).stem not in uris]
+    if absent:
+        raise RuntimeError(f"Live's browser does not list {len(absent)} of the presets yet (first: {absent[0]}); "
+                           "open the User Library in the browser once, or wait for it to rescan")
+    return [dict(e, uri=uris[Path(e["file"]).stem]) for e in index]
+
+
 def capture_device(client, device: str, spec: dict, signal: Path, out: Path, log=print) -> dict:
     """Reads the device's parameters, then records it at each of its settings."""
     from stem_ablation import capture_batch
 
     out.mkdir(parents=True, exist_ok=True)
-    probe = int(client.send("create_track", {"kind": "audio", "index": -1, "name": TRACK_PREFIX + "probe"})["index"])
-    client.send("insert_device", {"track_index": probe, "name": device})
-    described = client.send("get_parameter_displays", {"track_index": probe, "device_index": 0, "points": 17})
-    client.send("delete_track", {"track_index": probe})
-    (out / "parameters.json").write_text(json.dumps(described, indent=1))
-    settings, missing = settings_for(described["params"], spec)
-    log(f"[{time.strftime('%H:%M:%S')}] {device}: {len(described['params'])} parameters, {len(settings)} settings"
-        + (f", not in this Live: {missing}" if missing else ""))
+    if "presets" in spec:
+        settings, missing = preset_takes(client, spec["presets"]), []
+        log(f"[{time.strftime('%H:%M:%S')}] {device}: {len(settings)} settings from saved sets")
+    else:
+        probe = int(client.send("create_track", {"kind": "audio", "index": -1, "name": TRACK_PREFIX + "probe"})["index"])
+        client.send("insert_device", {"track_index": probe, "name": device})
+        described = client.send("get_parameter_displays", {"track_index": probe, "device_index": 0, "points": 17})
+        client.send("delete_track", {"track_index": probe})
+        (out / "parameters.json").write_text(json.dumps(described, indent=1))
+        settings, missing = settings_for(described["params"], spec)
+        log(f"[{time.strftime('%H:%M:%S')}] {device}: {len(described['params'])} parameters, {len(settings)} settings"
+            + (f", not in this Live: {missing}" if missing else ""))
     done = 0
     for first in range(0, len(settings), PER_PASS):
         chunk = list(enumerate(settings))[first:first + PER_PASS]
@@ -184,13 +206,17 @@ def capture_device(client, device: str, spec: dict, signal: Path, out: Path, log
         _add_source(client, TRACK_PREFIX + "dry", signal, None)
         for n, setting in chunk:
             name = f"{TRACK_PREFIX}{n:03d}"
-            track = _add_source(client, name, signal, device)
-            for param, value in setting.items():
+            preset = setting if "presets" in spec else None
+            track = _add_source(client, name, signal, None if preset else device)
+            if preset:
+                client.send("load_browser_item", {"track_index": track, "item_uri": preset["uri"]})
+            for param, value in ({} if preset else setting).items():
                 client.send("set_device_parameter_by_name",
                             {"track_index": track, "device_index": 0, "param_name": param, "value": value})
             shown = client.send("get_parameter_displays", {"track_index": track, "device_index": 0, "points": 2})
             (out / f"{n:03d}.json").write_text(json.dumps({
-                "device": device, "class_name": shown["class_name"], "set": setting,
+                "device": device, "class_name": shown["class_name"], "set": {} if preset else setting,
+                "preset": {k: preset[k] for k in ("signature", "count", "on")} if preset else None,
                 "params": {p["name"]: [p["value"], p["display"]] for p in shown["params"]}}, indent=1))
             specs.append((SimpleNamespace(kind="regular", name=name), out / f"{n:03d}.wav"))
         results = capture_batch(client, specs, start_bar=1, bars=BARS)

@@ -147,20 +147,30 @@ def eq_from_live(p: dict) -> dict:
 FROM_LIVE = {"Utility": ("utility", utility_from_live), "EQ Eight": ("eq", eq_from_live)}
 
 
-def against_live(device: str, take: int, workdir: str | Path) -> dict:
+def against_live(recorded: str, take: int, workdir: str | Path) -> dict:
     """How far the clone is from one Live recording: what is left of (Live - clone), relative to
-    the recording (dB, lower is closer) and as a peak (dBFS), after the first half second."""
-    folder = REFS / device.lower().replace(" ", "_")
+    the recording (dB, lower is closer) and as a peak (dBFS), after the first half second.
+    `recorded` is the capture's name in capture_refs.DEVICES ("EQ Eight", "EQ Eight bands", ...)."""
+    folder = REFS / recorded.lower().replace(" ", "_")
     meta = json.loads((folder / f"{take:03d}.json").read_text())
-    kind, convert = FROM_LIVE[device]
+    kind, convert = FROM_LIVE[meta["device"]]
     live, rate = sf.read(folder / f"{take:03d}.wav", dtype="float64")
     clone = through(kind, convert(meta["params"]), workdir, f"{kind}_{take:03d}", source=folder / f"dry_{take // PER_PASS:02d}.wav")
     clone = np.clip(clone, -FULL_SCALE, FULL_SCALE)          # Live recorded to 24-bit files, which stop at full scale
     n, skip = min(len(live), len(clone)), rate // 2
     left = live[skip:n] - clone[skip:n]
-    return {"take": take, "set": {k: meta["params"][k][1] for k in meta["set"]},
+    return {"take": take, "set": {k: meta["params"][k][1] for k in meta["set"]}, "preset": meta.get("preset"),
             "left_db": float(20 * np.log10(np.sqrt(np.mean(left ** 2)) / (np.sqrt(np.mean(live[skip:n] ** 2)) + 1e-30) + 1e-30)),
             "peak_dbfs": float(20 * np.log10(np.max(np.abs(left)) + 1e-30))}
+
+
+SCORED = ("Utility", "Utility bass mono", "EQ Eight", "EQ Eight bands", "Utility in sets", "EQ Eight in sets")
+
+
+def label(row: dict) -> str:
+    if row["preset"]:
+        return f"a setting used {row['preset']['count']} times in the saved sets ({row['preset']['signature']})"
+    return ", ".join(f"{k} {v}" for k, v in row["set"].items()) or "as loaded"
 
 
 def main(argv: list) -> int:
@@ -168,16 +178,15 @@ def main(argv: list) -> int:
     lines = ["# Clones against Live", "",
              "What is left of (Live's recording - the clone's render of the same input), relative to the recording.",
              "Made by `python daw_bench/device_match/match.py`; the recordings themselves are not committed.", ""]
-    for device in argv or list(FROM_LIVE):
+    for device in argv or sorted(SCORED):
         folder = REFS / device.lower().replace(" ", "_")
-        rows = [against_live(device, int(f.stem), work) for f in sorted(folder.glob("[0-9]*.json"))]
+        rows = [against_live(device, int(f.stem), work) for f in sorted(folder.glob("[0-9]*.json")) if f.with_suffix(".wav").exists()]
         if not rows:
             continue
         worst = max(r["left_db"] for r in rows)
         lines += [f"## {device}: {len(rows)} takes, worst {worst:.1f} dB, median {float(np.median([r['left_db'] for r in rows])):.1f} dB", "",
                   "| Take | Changed from the device as loaded | Left over (dB) | Peak (dBFS) |", "|---|---|---|---|"]
-        lines += [f"| {r['take']:03d} | {', '.join(f'{k} {v}' for k, v in r['set'].items()) or 'as loaded'} | {r['left_db']:.1f} | {r['peak_dbfs']:.1f} |"
-                  for r in rows] + [""]
+        lines += [f"| {r['take']:03d} | {label(r)} | {r['left_db']:.1f} | {r['peak_dbfs']:.1f} |" for r in rows] + [""]
     (HERE / "RESULTS.md").write_text("\n".join(lines))
     print("\n".join(lines))
     return 0

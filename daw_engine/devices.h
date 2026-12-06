@@ -205,8 +205,9 @@ struct Utility : Dsp
 // params: bands [{type, hz, gain_db, q, on}], output_gain_db, scale (multiplies every band's gain),
 //         adaptive_q, adaptive_q_factor (1.12), adaptive_q_shelves.
 // Types: bell, lowshelf, highshelf, notch, lowcut12, highcut12, lowcut48, highcut48.
-// Fitted to recordings of Live 12.4's EQ Eight (2026-12-06): its filters are the cookbook ones,
-// and Adaptive Q multiplies a bell's Q by factor^(|gain in dB| - 6), boost and cut alike.
+// Fitted to recordings of Live 12.4's EQ Eight (2026-12-06): its filters are the cookbook ones;
+// Adaptive Q multiplies a bell's Q by factor^(|gain in dB| - 6), boost and cut alike; and a
+// shelf's Q knob stands for the cookbook Q of 1/sqrt(2) + log10(Q + 1 - 1/sqrt(2)).
 struct Eq : Dsp
 {
     Eq (double rate, const juce::var& p) : output (gainOf (number (p, "output_gain_db", 0.0)))
@@ -225,7 +226,8 @@ struct Eq : Dsp
                 const auto type = text (band, "type", "bell");
                 const double hz = juce::jlimit (10.0, rate * 0.49, number (band, "hz", 1000.0));
                 const double q = juce::jmax (0.05, number (band, "q", 0.7071)), db = number (band, "gain_db", 0.0) * scale;
-                const double shelfQ = shelvesToo ? adapted (q, db) : q;
+                const double knob = 0.7071067811865476 + std::log10 (q + 1.0 - 0.7071067811865476);
+                const double shelfQ = shelvesToo ? adapted (knob, db) : knob;      // shelvesToo is not measured yet
                 if (type == "bell")            sections.push_back (Biquad::bell (rate, hz, adaptive ? adapted (q, db) : q, db));
                 else if (type == "lowshelf")   sections.push_back (Biquad::lowShelf (rate, hz, shelfQ, db));
                 else if (type == "highshelf")  sections.push_back (Biquad::highShelf (rate, hz, shelfQ, db));
@@ -233,9 +235,9 @@ struct Eq : Dsp
                 else if (type == "lowcut12")   sections.push_back (Biquad::highPass (rate, hz, q));
                 else if (type == "highcut12")  sections.push_back (Biquad::lowPass (rate, hz, q));
                 else if (type == "lowcut48" || type == "highcut48")
-                    for (int s = 0; s < 4; ++s)       // the resonance control acts on the sharpest section
+                    for (int s = 0; s < 4; ++s)       // the Q knob scales all four sections alike (fitted to Live)
                     {
-                        const double sq = s == 3 ? steep[s] * q / 0.7071 : steep[s];
+                        const double sq = steep[s] * (1.0 + 0.263195 * std::log (q / 0.7071067811865476));
                         sections.push_back (type == "lowcut48" ? Biquad::highPass (rate, hz, sq) : Biquad::lowPass (rate, hz, sq));
                     }
                 else

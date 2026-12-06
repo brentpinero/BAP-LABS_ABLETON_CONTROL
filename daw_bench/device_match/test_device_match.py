@@ -74,6 +74,8 @@ def test_every_device_spec_names_parameters_live_has():
     import json
     table = json.loads((HERE / "live_parameters.json").read_text())       # read from Live 12.4 by capture_refs
     for device, spec in cr.DEVICES.items():
+        if "presets" in spec:
+            continue                                         # those load whole presets; they name no parameters
         known = {p["name"] for p in table[spec.get("device", device)]["params"]}
         assert cr.settings_for(table[spec.get("device", device)]["params"], spec)[1] == [], device
 

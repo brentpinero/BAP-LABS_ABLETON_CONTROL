@@ -35,7 +35,7 @@ sys.path.insert(0, str(HERE.parent.parent / "daw_project"))
 
 import render as rd  # noqa: E402
 import match_signal as signals  # noqa: E402
-from als_import import CHANNEL_MODES, EQ_TYPES  # noqa: E402
+from als_import import CHANNEL_MODES, EQ_TYPES, stand_in  # noqa: E402
 from project import Project  # noqa: E402
 
 RESPONSE_HZ = np.geomspace(25.0, 18000.0, 96)
@@ -144,7 +144,25 @@ def eq_from_live(p: dict) -> dict:
     return {"bands": bands, "output_gain_db": p["Output"][0], "scale": p["Scale"][0], "adaptive_q": p["Adaptive Q"][0] > 0.5}
 
 
-FROM_LIVE = {"Utility": ("utility", utility_from_live), "EQ Eight": ("eq", eq_from_live)}
+def compressor_from_live(p: dict) -> dict:
+    """Live's Compressor parameters ({name: [value, shown]}) as the engine's compressor params."""
+    def shown(name: str) -> float:
+        number, _, suffix = p[name][1].partition(" ")
+        return float(number) * (1000.0 if suffix.startswith("kHz") or suffix == "s" else 1.0)
+    if p["Model"][1] == "Expand" or p["Env Mode"][1] != "Log" or p["Auto Release On/Off"][1] == "On":
+        return None                                          # the clone does not have these yet
+    ratio = p["Ratio"][1].split()[0]
+    params = {"threshold_db": shown("Threshold"), "ratio": 1e6 if ratio == "inf" else float(ratio),
+              "attack_ms": shown("Attack"), "release_ms": shown("Release"), "knee_db": shown("Knee"),
+              "model": p["Model"][1].lower(), "lookahead_ms": shown("LookAhead"), "output_db": shown("Output"),
+              "makeup": p["Makeup"][1] == "On", "mix": p["Dry/Wet"][0]}
+    if p["S/C EQ On"][1] == "On":
+        params["sidechain_eq"] = {"type": p["S/C EQ Type"][1].lower().replace(" ", ""), "hz": shown("S/C EQ Freq"),
+                                  "q": shown("S/C EQ Q"), "gain_db": shown("S/C EQ Gain")}
+    return params
+
+
+FROM_LIVE = {"Compressor": ("compressor", compressor_from_live), "Utility": ("utility", utility_from_live), "EQ Eight": ("eq", eq_from_live)}
 
 
 def against_live(recorded: str, take: int, workdir: str | Path) -> dict:
@@ -153,9 +171,19 @@ def against_live(recorded: str, take: int, workdir: str | Path) -> dict:
     `recorded` is the capture's name in capture_refs.DEVICES ("EQ Eight", "EQ Eight bands", ...)."""
     folder = REFS / recorded.lower().replace(" ", "_")
     meta = json.loads((folder / f"{take:03d}.json").read_text())
-    kind, convert = FROM_LIVE[meta["device"]]
+    if meta.get("preset"):                                   # a setting from a saved set: through the importer, as a set would be
+        import gzip
+        import xml.etree.ElementTree as ET
+        device = ET.fromstring(gzip.open(REFS / "set_presets" / f"{meta['class_name']} {meta['preset']['signature']}.adv").read())[0]
+        stood = stand_in(device, meta["device"])
+        kind, params = (stood["kind"], stood["params"]) if stood else (None, None)
+    else:
+        kind, convert = FROM_LIVE[meta["device"]]
+        params = convert(meta["params"])
+    if params is None:
+        return {"take": take, "set": {k: meta["params"][k][1] for k in meta["set"]}, "preset": meta.get("preset"), "left_db": None, "peak_dbfs": None}
     live, rate = sf.read(folder / f"{take:03d}.wav", dtype="float64")
-    clone = through(kind, convert(meta["params"]), workdir, f"{kind}_{take:03d}", source=folder / f"dry_{take // PER_PASS:02d}.wav")
+    clone = through(kind, params, workdir, f"{kind}_{take:03d}", source=folder / f"dry_{take // PER_PASS:02d}.wav")
     clone = np.clip(clone, -FULL_SCALE, FULL_SCALE)          # Live recorded to 24-bit files, which stop at full scale
     n, skip = min(len(live), len(clone)), rate // 2
     left = live[skip:n] - clone[skip:n]
@@ -164,7 +192,8 @@ def against_live(recorded: str, take: int, workdir: str | Path) -> dict:
             "peak_dbfs": float(20 * np.log10(np.max(np.abs(left)) + 1e-30))}
 
 
-SCORED = ("Utility", "Utility bass mono", "EQ Eight", "EQ Eight bands", "Utility in sets", "EQ Eight in sets")
+SCORED = ("Utility", "Utility bass mono", "EQ Eight", "EQ Eight bands", "Compressor", "Utility in sets", "EQ Eight in sets",
+          "Compressor in sets")
 
 
 def label(row: dict) -> str:
@@ -183,10 +212,14 @@ def main(argv: list) -> int:
         rows = [against_live(device, int(f.stem), work) for f in sorted(folder.glob("[0-9]*.json")) if f.with_suffix(".wav").exists()]
         if not rows:
             continue
-        worst = max(r["left_db"] for r in rows)
-        lines += [f"## {device}: {len(rows)} takes, worst {worst:.1f} dB, median {float(np.median([r['left_db'] for r in rows])):.1f} dB", "",
+        done = [r["left_db"] for r in rows if r["left_db"] is not None]
+        uses = [(r["preset"] or {}).get("count", 0) for r in rows]
+        covered = sum(u for u, r in zip(uses, rows) if r["left_db"] is not None)
+        lines += [f"## {device}: {len(done)} of {len(rows)} takes scored, worst {max(done):.1f} dB, median {float(np.median(done)):.1f} dB"
+                  + (f"; they cover {covered} of the {sum(uses)} devices in the saved sets" if sum(uses) else ""), "",
                   "| Take | Changed from the device as loaded | Left over (dB) | Peak (dBFS) |", "|---|---|---|---|"]
-        lines += [f"| {r['take']:03d} | {label(r)} | {r['left_db']:.1f} | {r['peak_dbfs']:.1f} |" for r in rows] + [""]
+        lines += [f"| {r['take']:03d} | {label(r)} | " + ("no stand-in yet | |" if r["left_db"] is None else f"{r['left_db']:.1f} | {r['peak_dbfs']:.1f} |")
+                  for r in rows] + [""]
     (HERE / "RESULTS.md").write_text("\n".join(lines))
     print("\n".join(lines))
     return 0

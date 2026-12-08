@@ -210,6 +210,9 @@ def capture_device(client, device: str, spec: dict, signal: Path, out: Path, log
             track = _add_source(client, name, signal, None if preset else device)
             if preset:
                 client.send("load_browser_item", {"track_index": track, "item_uri": preset["uri"]})
+                if not client.send("get_set_snapshot", {"params": "none", "clips": False, "first": track, "count": 1})["tracks"][0]["devices"]:
+                    log(f"[{time.strftime('%H:%M:%S')}] {device}: Live did not load {preset['file']}; skipped")
+                    continue
             for param, value in ({} if preset else setting).items():
                 client.send("set_device_parameter_by_name",
                             {"track_index": track, "device_index": 0, "param_name": param, "value": value})

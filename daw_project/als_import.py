@@ -121,7 +121,8 @@ def stand_in(device: ET.Element, name: str) -> Optional[dict]:
     """{"kind", "params"} of the engine device that stands in for one of Live's, or None where
     there is none yet. The set stores real units (Hz, dB, linear gain), which carry straight over.
     Not covered: Utility's mid/side balance and legacy gain, EQ Eight's left/right and mid/side modes
-    and its Live 8 shelf scaling."""
+    and its Live 8 shelf scaling, and a Compressor that is keyed from another track, uses the
+    "Lin" envelope, auto release or the Expand model, or is a legacy one set to act."""
     if any(name.lower() == a or name.lower().startswith(a + " ") for a in ANALYSERS):     # the name, or "<name> 5.3.amxd"
         return {"kind": "passthrough", "params": {}}
     if device.tag == "StereoGain" and _v(device, "MidSideBalanceOn", "false") == "false" and _v(device, "LegacyMode", "false") == "false":
@@ -144,7 +145,41 @@ def stand_in(device: ET.Element, name: str) -> Optional[dict]:
                                          "adaptive_q": _v(device, "AdaptiveQ", "false") == "true",
                                          "adaptive_q_factor": _f(device, "AdaptiveQFactor", 1.12),
                                          "adaptive_q_shelves": _v(device, "AdaptiveQAffectsShelves", "false") == "true"}}
+    if device.tag == "Compressor2":
+        return _compressor(device)
     return None
+
+
+SIDECHAIN_EQ = ("lowshelf", "bell", "highshelf", "lowpass", "peak", "highpass")       # Live's order
+
+
+def _compressor(device: ET.Element) -> Optional[dict]:
+    """Measured in Live 12.4: a Compressor keyed from "No Input" passes its audio unchanged whatever
+    else is set, and so does a legacy one whose threshold is 0 dB or above (for audio below full scale)."""
+    if device.find("Threshold/Manual") is None:
+        return None                                                                      # nothing to read
+    keyed = _on(device, "SideChain/OnOff")
+    threshold = _f(device, "Threshold/Manual", 1.0)                                    # linear
+    if keyed:
+        return {"kind": "passthrough", "params": {}} if _v(device, "SideChain/RoutedInput/Routable/Target", "") == "AudioIn/None" else None
+    if _v(device, "Live8LegacyMode", "false") == "true":
+        return {"kind": "passthrough", "params": {}} if threshold >= 1.0 else None
+    model = int(_f(device, "Model/Manual", 0))
+    if model not in (0, 1) or _v(device, "LogEnvelope/Manual", "true") != "true" or _on(device, "AutoReleaseControlOnOff"):
+        return None
+    params = {"threshold_db": round(20.0 * math.log10(max(threshold, 1e-10)), 4), "ratio": min(_f(device, "Ratio/Manual", 4.0), 1e6),
+              "attack_ms": _f(device, "Attack/Manual", 1.0), "release_ms": _f(device, "Release/Manual", 30.0),
+              "knee_db": _f(device, "Knee/Manual", 6.0), "model": ("peak", "rms")[model],
+              "lookahead_ms": (0.0, 1.0, 10.0)[int(_f(device, "LookAhead/Manual", 0))],
+              "output_db": _f(device, "Gain/Manual", 0.0), "makeup": _on(device, "GainCompensation"),
+              "mix": _f(device, "DryWet/Manual", 1.0)}
+    if _on(device, "SideChainEq_On"):
+        kind = SIDECHAIN_EQ[int(_f(device, "SideChainEq_Mode/Manual", 5))]
+        if kind == "peak":
+            return None                                                                  # not fitted yet
+        params["sidechain_eq"] = {"type": kind, "hz": _f(device, "SideChainEq_Freq/Manual", 80.0),
+                                  "q": _f(device, "SideChainEq_Q/Manual", 0.7071), "gain_db": _f(device, "SideChainEq_Gain/Manual", 0.0)}
+    return {"kind": "compressor", "params": params}
 
 
 class _Import:

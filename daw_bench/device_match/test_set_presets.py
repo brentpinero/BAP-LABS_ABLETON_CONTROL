@@ -50,6 +50,7 @@ def test_settings_are_counted_once_each_and_written_as_presets(tmp_path, monkeyp
     root = ET.fromstring(gzip.open(file).read())
     assert root.tag == "Ableton" and root.get("MinorVersion") == "12.0_12402" and [c.tag for c in root] == ["Compressor2"]
     assert root.find("Compressor2/On/Manual").get("Value") == "true"
+    assert root.find("Compressor2").attrib == {}                                  # no Id: Live refuses a preset that has one
     assert set(index[0]) == {"class", "device", "signature", "count", "on", "file"} and index[0]["signature"] in file.name
 
     assert sp.remove(library) and not sp.folder(library).exists() and not sp.remove(library)

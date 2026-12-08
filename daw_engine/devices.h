@@ -39,6 +39,12 @@ struct Dsp
     virtual void process (float* left, float* right, int n) = 0;
 };
 
+// How late a device's output is, in seconds (a compressor that looks ahead holds the audio back).
+inline double latencyOf (const juce::String& kind, const juce::var& params)
+{
+    return kind == "compressor" ? juce::jlimit (0.0, 0.1, number (params, "lookahead_ms", 0.0) / 1000.0) : 0.0;
+}
+
 //==============================================================================
 // A second-order filter section (transposed direct form II, double precision), two channels.
 // The designs are the "Audio EQ Cookbook" ones (R. Bristow-Johnson).
@@ -266,8 +272,102 @@ struct Eq : Dsp
 };
 
 //==============================================================================
+// Fitted to recordings of Live 12.4's Compressor (2026-12-06), peak and RMS models with the "Log"
+// envelope: the level is read from the sidechain filter's output (mean of the two sides' squares
+// through a 24 ms one-pole for RMS; mean of their magnitudes for peak), the curve's knee is twice
+// as wide as the Knee setting, the reduction in dB is smoothed by one-poles of the attack and
+// release times, and Makeup adds 0.7 x the threshold's depth x (1 - 1/ratio) dB.
+// Not covered: the "Lin" envelope, auto release, the Expand model, the legacy models, and a
+// sidechain fed from another track. Unverified: the peak level of out-of-phase sides, Output
+// with Dry/Wet below 100 %, and sidechain filter types other than the high-pass.
+struct Compressor : Dsp
+{
+    Compressor (double rate, const juce::var& p)
+        : threshold (number (p, "threshold_db", 0.0)),
+          slope (1.0 - 1.0 / juce::jmax (1.0, number (p, "ratio", 4.0))),
+          knee (2.0 * juce::jmax (0.0, number (p, "knee_db", 6.0))),
+          rms (text (p, "model", "peak") == "rms"),
+          attack (coefficient (rate, number (p, "attack_ms", 1.0) / 1000.0)),
+          release (coefficient (rate, number (p, "release_ms", 30.0) / 1000.0)),
+          meanSquare (coefficient (rate, 0.024)),
+          mix (juce::jlimit (0.0, 1.0, number (p, "mix", 1.0))),
+          delay ((size_t) juce::roundToInt (latencyOf ("compressor", p) * rate))
+    {
+        unknown = rms || text (p, "model", "peak") == "peak" ? juce::String() : text (p, "model", "");
+        double makeup = number (p, "output_db", 0.0);
+        if (flag (p, "makeup", false))
+            makeup += 0.7 * juce::jmax (0.0, -threshold) * slope;
+        outGain = gainOf (makeup);
+        const juce::var eq = p["sidechain_eq"];
+        if (! eq.isVoid())
+        {
+            const juce::String type = text (eq, "type", "highpass");
+            const double hz = juce::jlimit (10.0, 0.49 * rate, number (eq, "hz", 80.0)), q = juce::jmax (0.05, number (eq, "q", 0.7071));
+            const double db = number (eq, "gain_db", 0.0);
+            filtered = true;
+            if (type == "highpass")        filter = Biquad::highPass (rate, hz, q);
+            else if (type == "lowpass")    filter = Biquad::lowPass (rate, hz, q);
+            else if (type == "bell")       filter = Biquad::bell (rate, hz, q, db);
+            else if (type == "lowshelf")   filter = Biquad::lowShelf (rate, hz, q, db);
+            else if (type == "highshelf")  filter = Biquad::highShelf (rate, hz, q, db);
+            else                           unknown = type;
+        }
+        held[0].assign (delay + 1, 0.0f);
+        held[1].assign (delay + 1, 0.0f);
+    }
+
+    static double coefficient (double rate, double seconds)   { return seconds > 0.0 ? 1.0 - std::exp (-1.0 / (seconds * rate)) : 1.0; }
+
+    void process (float* left, float* right, int n) override
+    {
+        for (int i = 0; i < n; ++i)
+        {
+            const double l = filtered ? filter.tick (left[i], 0) : (double) left[i];
+            const double r = filtered ? filter.tick (right[i], 1) : (double) right[i];
+            double level;
+            if (rms)
+            {
+                square += meanSquare * (0.5 * (l * l + r * r) - square);
+                level = std::sqrt (square);
+            }
+            else
+                level = 0.5 * (std::abs (l) + std::abs (r));
+
+            const double over = 20.0 * std::log10 (level + 1.0e-30) - threshold;
+            double target = 0.0;
+            if (knee > 0.0 && over > -0.5 * knee && over < 0.5 * knee)
+                target = slope * (over + 0.5 * knee) * (over + 0.5 * knee) / (2.0 * knee);
+            else if (over > 0.0)
+                target = slope * over;
+            reduction += (target > reduction ? attack : release) * (target - reduction);
+            if (reduction < 1.0e-9)
+                reduction = 0.0;                              // no denormals in a long quiet stretch
+
+            const double wet = 1.0 - mix + mix * outGain * std::pow (10.0, -reduction / 20.0);
+            held[0][at] = left[i];
+            held[1][at] = right[i];
+            at = at == delay ? 0 : at + 1;                    // the oldest sample: `delay` samples back
+            left[i] = (float) (held[0][at] * wet);
+            right[i] = (float) (held[1][at] * wet);
+        }
+    }
+
+    const double threshold, slope, knee;
+    const bool rms;
+    const double attack, release, meanSquare, mix;
+    const size_t delay;
+    double outGain = 1.0, square = 0.0, reduction = 0.0;
+    bool filtered = false;
+    Biquad filter;
+    std::vector<float> held[2];
+    size_t at = 0;
+    juce::String unknown;                                    // a model or sidechain filter this compressor does not have
+};
+
+//==============================================================================
 inline std::unique_ptr<Dsp> make (const juce::String& kind, double rate, const juce::var& params)
 {
+    if (kind == "compressor")   return std::make_unique<Compressor> (rate, params);
     if (kind == "utility")      return std::make_unique<Utility> (rate, params);
     if (kind == "eq")           return std::make_unique<Eq> (rate, params);
     if (kind == "passthrough")  return std::make_unique<Passthrough>();
@@ -282,6 +382,9 @@ inline juce::String problem (const juce::String& kind, const juce::var& params)
     if (kind == "eq")
         if (const auto bad = Eq (48000.0, params).unknown; bad.isNotEmpty())
             return "eq has no band type " + bad;
+    if (kind == "compressor")
+        if (const auto bad = Compressor (48000.0, params).unknown; bad.isNotEmpty())
+            return "compressor has no model or sidechain filter called " + bad;
     if (kind == "utility" && Utility::modeOf (params) == Utility::Mode::unknown)
         return "utility has no channel mode " + text (params, "channel_mode", "");
     return {};
@@ -302,6 +405,10 @@ public:
     juce::String getPluginType() override                                { return xmlTypeName; }
     juce::String getSelectableDescription() override                     { return getName(); }
     BusLayout getBusses() const override                                 { return BusLayout::singlePassThrough(); }
+    double getLatencySeconds() override
+    {
+        return latencyOf (state["kind"].toString(), juce::JSON::parse (state["params"].toString()));
+    }
 
     void initialise (const te::PluginInitialisationInfo& info) override
     {

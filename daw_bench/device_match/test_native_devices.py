@@ -74,6 +74,27 @@ def test_utility_does_what_each_setting_says(dry):
 
 
 @needs_engine
+def test_compressor_follows_its_curve_makeup_and_lookahead(dry):
+    work, audio = dry
+
+    def step_gain_db(wet, step):                              # the settled gain on one of the ten stepped tones
+        a = int((signals.SECTIONS["steps"][0] + 0.5 * step + 0.3) * signals.RATE)
+        return float(20 * np.log10(np.sqrt(np.mean(wet[a:a + 7200, 0] ** 2)) / np.sqrt(np.mean(audio[a:a + 7200, 0] ** 2))))
+
+    settings = {"threshold_db": -16.0, "ratio": 4.0, "knee_db": 6.0, "model": "rms", "attack_ms": 1.0, "release_ms": 30.0}
+    plain = match.through("compressor", settings, work, "comp")
+    assert abs(step_gain_db(plain, 0)) < 0.01                                  # -60 dB: far under the threshold
+    assert step_gain_db(plain, 9) == pytest.approx(-0.75 * (-6.0 - 3.01 + 16.0), abs=0.05)      # a -6 dB sine is -9 dB RMS: 7 dB over, 4:1
+    assert step_gain_db(plain, 8) == pytest.approx(-0.75 * (0.99 + 6.0) ** 2 / 24.0, abs=0.05)  # 1 dB over: inside the knee, twice 6 dB wide
+    made_up = match.through("compressor", {**settings, "makeup": True}, work, "comp_makeup")
+    assert step_gain_db(made_up, 0) == pytest.approx(0.7 * 16.0 * 0.75, abs=0.01)
+    ahead = match.through("compressor", {**settings, "lookahead_ms": 10.0}, work, "comp_ahead")
+    assert match.null_dbfs(signals.cut(ahead, "steps")[:9600], signals.cut(audio, "steps")[:9600]) < -120      # quiet steps: unchanged and on time
+    assert step_gain_db(ahead, 9) == pytest.approx(step_gain_db(plain, 9), abs=0.01)
+    idle = match.through("compressor", {**settings, "threshold_db": 6.0}, work, "comp_idle")
+    assert match.null_dbfs(idle, audio) < -120
+
+
 def test_eq_bands_follow_the_filter_maths(dry):
     work, audio = dry
     one = match.through("eq", {"bands": [{"type": "bell", "hz": 1000, "q": 1.0, "gain_db": 6.0}]}, work, "bell")
@@ -108,6 +129,11 @@ def test_an_unknown_builtin_device_is_refused_before_the_engine_runs(tmp_path):
 
 
 @needs_engine
+def test_an_unknown_compressor_model_fails_the_render(tmp_path):
+    with pytest.raises(RuntimeError, match="expand"):
+        match.through("compressor", {"model": "expand"}, tmp_path)
+
+
 def test_an_unknown_band_type_fails_the_render(tmp_path):
     with pytest.raises(RuntimeError):
         match.through("eq", {"bands": [{"type": "tilt", "hz": 1000}]}, tmp_path)

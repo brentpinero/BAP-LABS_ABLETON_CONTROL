@@ -11,7 +11,9 @@ only the screen cares about (signature()), so two devices that sound the same co
 A preset file (.adv) is the device's own XML from the set, gzipped under the set's <Ableton>
 header; Live loads it from the User Library like any preset. They go in one folder,
 "<User Library>/Presets/Audio Effects/DM device match", named by class and signature only (no
-set or track names), with an index in refs/set_presets.json. Nothing here reads Ableton's code.
+set or track names), with an index in refs/set_presets.json and a copy of each in
+refs/set_presets/ (which match.py imports the settings from, so --remove does not take those).
+Nothing here reads Ableton's code.
 """
 from __future__ import annotations
 
@@ -79,6 +81,7 @@ def distinct(set_paths: list, classes=CLASSES) -> dict:
 def preset_bytes(device: ET.Element, header: dict) -> bytes:
     """The .adv file for one device: switched on, under the header of the set it came from."""
     device = copy.deepcopy(device)
+    device.attrib.clear()                                   # inside a set it carries an Id; with one, Live will not load it
     if (on := device.find("On/Manual")) is not None:
         on.set("Value", "true")
     root = ET.Element("Ableton", header)
@@ -94,6 +97,7 @@ def write(found: dict, user_library: Path = USER_LIBRARY, skip_unused: bool = Tr
     """Writes one preset per setting and the index; returns the index ([{class, device, signature, count, on, file}])."""
     out = folder(user_library)
     out.mkdir(parents=True, exist_ok=True)
+    (REFS / "set_presets").mkdir(parents=True, exist_ok=True)
     index = []
     for name, settings in found.items():
         for sig, entry in sorted(settings.items(), key=lambda kv: -kv[1]["count"]):
@@ -101,6 +105,7 @@ def write(found: dict, user_library: Path = USER_LIBRARY, skip_unused: bool = Tr
                 continue                                         # only ever switched off: it never sounds
             file = out / f"{name} {sig}.adv"
             file.write_bytes(preset_bytes(entry["device"], entry["header"]))
+            shutil.copyfile(file, REFS / "set_presets" / file.name)
             index.append({"class": name, "device": CLASSES[name], "signature": sig, "count": entry["count"],
                           "on": entry["on"], "file": file.name})
     REFS.mkdir(parents=True, exist_ok=True)

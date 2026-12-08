@@ -3,7 +3,60 @@
 What is left of (Live's recording - the clone's render of the same input), relative to the recording.
 Made by `python daw_bench/device_match/match.py`; the recordings themselves are not committed.
 
-## EQ Eight: 28 takes, worst -112.2 dB, median -130.0 dB
+## Compressor: 21 of 24 takes scored, worst -45.7 dB, median -69.9 dB
+
+| Take | Changed from the device as loaded | Left over (dB) | Peak (dBFS) |
+|---|---|---|---|
+| 000 | as loaded | -141.9 | -144.5 |
+| 001 | Threshold -16.0 dB | -69.9 | -68.1 |
+| 002 | Threshold -41.0 dB | -60.0 | -71.3 |
+| 003 | Threshold -16.0 dB, Ratio 1.18 : 1 | -58.4 | -60.8 |
+| 004 | Threshold -16.0 dB, Attack 0.06 ms | -69.9 | -68.1 |
+| 005 | Threshold -16.0 dB, Release 27.4 ms | -69.9 | -68.1 |
+| 006 | Threshold -16.0 dB, Knee 2.7 dB | -70.5 | -66.6 |
+| 007 | Threshold -16.0 dB, Model Peak | -66.2 | -66.5 |
+| 008 | Threshold -16.0 dB, Env Mode Lin | no stand-in yet | |
+| 009 | Threshold -16.0 dB, Makeup On | -69.9 | -61.3 |
+| 010 | Threshold -16.0 dB, Auto Release On/Off On | no stand-in yet | |
+| 011 | Threshold -16.0 dB, LookAhead 1 ms | -69.9 | -68.1 |
+| 012 | Threshold -16.0 dB, Dry/Wet 15 % | -88.0 | -84.5 |
+| 013 | Threshold -16.0 dB, Output -25.2 dB | -69.9 | -93.3 |
+| 014 | Threshold -16.0 dB, Expansion Ratio 1 : 1.15 | -69.9 | -68.1 |
+| 015 | Threshold 0.00 dB | -141.9 | -144.5 |
+| 016 | Threshold -16.0 dB, Ratio 6.67 : 1 | -68.6 | -67.0 |
+| 017 | Threshold -16.0 dB, Attack 178 ms | -71.8 | -72.0 |
+| 018 | Threshold -16.0 dB, Release 1.91 s | -69.3 | -68.1 |
+| 019 | Threshold -16.0 dB, Knee 15 dB | -45.7 | -50.2 |
+| 020 | Threshold -16.0 dB, Model Expand | no stand-in yet | |
+| 021 | Threshold -16.0 dB, LookAhead 10 ms | -69.7 | -67.0 |
+| 022 | Threshold -16.0 dB, Dry/Wet 85 % | -71.6 | -69.5 |
+| 023 | Threshold -16.0 dB, Output 25.2 dB | -82.8 | -57.7 |
+
+## Compressor in sets: 9 of 19 takes scored, worst -89.1 dB, median -117.1 dB; they cover 345 of the 356 devices in the saved sets
+
+| Take | Changed from the device as loaded | Left over (dB) | Peak (dBFS) |
+|---|---|---|---|
+| 000 | a setting used 228 times in the saved sets (09dea369) | -104.6 | -107.0 |
+| 001 | a setting used 21 times in the saved sets (41ad3bdd) | -141.9 | -144.5 |
+| 002 | a setting used 20 times in the saved sets (e835f2e8) | -117.1 | -117.6 |
+| 003 | a setting used 20 times in the saved sets (4a81656c) | -123.7 | -122.9 |
+| 004 | a setting used 20 times in the saved sets (c943115e) | -89.1 | -68.5 |
+| 005 | a setting used 20 times in the saved sets (5b3020af) | -104.6 | -107.0 |
+| 006 | a setting used 14 times in the saved sets (853ce3e4) | -104.6 | -107.0 |
+| 007 | a setting used 2 times in the saved sets (e45e2dd8) | no stand-in yet | |
+| 008 | a setting used 1 times in the saved sets (2b3faaed) | -121.5 | -122.9 |
+| 009 | a setting used 1 times in the saved sets (00038126) | -123.1 | -127.6 |
+| 010 | a setting used 1 times in the saved sets (e771662f) | no stand-in yet | |
+| 011 | a setting used 1 times in the saved sets (73fb87b0) | no stand-in yet | |
+| 012 | a setting used 1 times in the saved sets (3364ace6) | no stand-in yet | |
+| 013 | a setting used 1 times in the saved sets (b0b639a9) | no stand-in yet | |
+| 014 | a setting used 1 times in the saved sets (bf915cd1) | no stand-in yet | |
+| 015 | a setting used 1 times in the saved sets (0248ed0d) | no stand-in yet | |
+| 016 | a setting used 1 times in the saved sets (6f7b44e4) | no stand-in yet | |
+| 017 | a setting used 1 times in the saved sets (9928f403) | no stand-in yet | |
+| 018 | a setting used 1 times in the saved sets (c989f48c) | no stand-in yet | |
+
+## EQ Eight: 28 of 28 takes scored, worst -112.2 dB, median -130.0 dB
 
 | Take | Changed from the device as loaded | Left over (dB) | Peak (dBFS) |
 |---|---|---|---|
@@ -36,7 +89,7 @@ Made by `python daw_bench/device_match/match.py`; the recordings themselves are 
 | 026 | 1 Gain A 9.00 dB, 2 Gain A -7.50 dB, 3 Gain A 6.00 dB, 1 Filter Type A Low Pass 12dB | -119.2 | -127.0 |
 | 027 | 1 Gain A 9.00 dB, 2 Gain A -7.50 dB, 3 Gain A 6.00 dB, 1 Filter Type A Low Pass 48dB | -112.2 | -115.0 |
 
-## EQ Eight bands: 46 takes, worst -92.2 dB, median -128.1 dB
+## EQ Eight bands: 46 of 46 takes scored, worst -92.2 dB, median -128.1 dB
 
 | Take | Changed from the device as loaded | Left over (dB) | Peak (dBFS) |
 |---|---|---|---|
@@ -87,7 +140,7 @@ Made by `python daw_bench/device_match/match.py`; the recordings themselves are 
 | 044 | 3 Filter Type A Low Pass 12dB, 3 Frequency A 10.2 kHz | -130.1 | -135.0 |
 | 045 | 3 Filter Type A Low Pass 48dB, 3 Frequency A 10.2 kHz | -129.0 | -128.9 |
 
-## Utility: 16 takes, worst -46.8 dB, median -138.9 dB
+## Utility: 16 of 16 takes scored, worst -46.8 dB, median -138.9 dB
 
 | Take | Changed from the device as loaded | Left over (dB) | Peak (dBFS) |
 |---|---|---|---|
@@ -108,7 +161,7 @@ Made by `python daw_bench/device_match/match.py`; the recordings themselves are 
 | 014 | Channel Mode Right | -141.9 | -144.5 |
 | 015 | Channel Mode Swap | -141.9 | -144.5 |
 
-## Utility bass mono: 8 takes, worst -46.8 dB, median -129.4 dB
+## Utility bass mono: 8 of 8 takes scored, worst -46.8 dB, median -129.4 dB
 
 | Take | Changed from the device as loaded | Left over (dB) | Peak (dBFS) |
 |---|---|---|---|
@@ -120,3 +173,20 @@ Made by `python daw_bench/device_match/match.py`; the recordings themselves are 
 | 005 | Bass Mono On, Bass Freq 354 Hz | -104.3 | -98.7 |
 | 006 | Bass Mono On, Stereo Width 289 % | -133.6 | -127.7 |
 | 007 | Bass Mono On, Output 24.5 dB | -125.3 | -114.1 |
+
+## Utility in sets: 12 of 12 takes scored, worst -122.9 dB, median -132.1 dB; they cover 44 of the 44 devices in the saved sets
+
+| Take | Changed from the device as loaded | Left over (dB) | Peak (dBFS) |
+|---|---|---|---|
+| 000 | a setting used 19 times in the saved sets (49e9e37e) | -131.0 | -135.0 |
+| 001 | a setting used 6 times in the saved sets (715945c0) | -133.3 | -135.0 |
+| 002 | a setting used 3 times in the saved sets (50230886) | -141.8 | -144.5 |
+| 003 | a setting used 2 times in the saved sets (8a0660cd) | -130.6 | -135.0 |
+| 004 | a setting used 2 times in the saved sets (b8eec513) | -130.4 | -135.0 |
+| 005 | a setting used 2 times in the saved sets (572de325) | -141.8 | -144.5 |
+| 006 | a setting used 2 times in the saved sets (6cfbe815) | -137.9 | -136.5 |
+| 007 | a setting used 2 times in the saved sets (cce7722f) | -130.6 | -133.6 |
+| 008 | a setting used 2 times in the saved sets (b2ac3d2e) | -130.6 | -135.0 |
+| 009 | a setting used 2 times in the saved sets (80d230f7) | -133.7 | -138.5 |
+| 010 | a setting used 1 times in the saved sets (8673acdb) | -122.9 | -141.0 |
+| 011 | a setting used 1 times in the saved sets (8f5b76b0) | -133.4 | -138.5 |

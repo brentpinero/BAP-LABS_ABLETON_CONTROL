@@ -59,6 +59,40 @@ def test_utility_carries_over_with_its_gain_in_db():
     assert als_import.stand_in(utility(ChannelMode=3), "StereoGain")["params"]["channel_mode"] == "swap"
 
 
+def compressor(legacy="false", keyed="false", target="AudioIn/None", **changes) -> ET.Element:
+    values = {"Threshold": "0.1791548878", "Ratio": "4", "Attack": "30", "Release": "120", "AutoReleaseControlOnOff": "false",
+              "Gain": "3", "GainCompensation": "false", "DryWet": "1", "Model": "0", "LogEnvelope": "true", "Knee": "0.421875",
+              "LookAhead": "1", "SideChainEq_On": "false", "SideChainEq_Mode": "5", "SideChainEq_Freq": "80", "SideChainEq_Q": "0.7071",
+              "SideChainEq_Gain": "0", **changes}
+    return ET.fromstring(f'<Compressor2>{"".join(manual(tag, value) for tag, value in values.items())}'
+                         f'<SideChain>{manual("OnOff", keyed)}<RoutedInput><Routable><Target Value="{target}"/></Routable></RoutedInput></SideChain>'
+                         f'<Live8LegacyMode Value="{legacy}"/></Compressor2>')
+
+
+def test_a_compressor_carries_over_in_real_units():
+    got = als_import.stand_in(compressor(), "Compressor")
+    assert got["kind"] == "compressor"
+    assert got["params"] == {"threshold_db": pytest.approx(-14.9357, abs=1e-3), "ratio": 4.0, "attack_ms": 30.0, "release_ms": 120.0,
+                             "knee_db": 0.421875, "model": "peak", "lookahead_ms": 1.0, "output_db": 3.0, "makeup": False, "mix": 1.0}
+    limiter = als_import.stand_in(compressor(Ratio="340282326356119256160033759537265639424", Model="1", SideChainEq_On="true"), "Compressor")["params"]
+    assert limiter["ratio"] == 1e6 and limiter["model"] == "rms"                   # "inf : 1" stays a number the engine can read
+    assert limiter["sidechain_eq"] == {"type": "highpass", "hz": 80.0, "q": 0.7071, "gain_db": 0.0}
+
+
+def test_a_compressor_that_live_leaves_idle_passes_the_audio_through():
+    idle = {"kind": "passthrough", "params": {}}
+    assert als_import.stand_in(compressor(keyed="true", legacy="true", Threshold="0.0003"), "Compressor") == idle     # keyed from "No Input"
+    assert als_import.stand_in(compressor(legacy="true", Threshold="1"), "Compressor") == idle                        # legacy, threshold 0 dB
+
+
+def test_a_compressor_the_engine_cannot_play_yet_stays_a_placeholder():
+    for unplayable in (compressor(keyed="true", target="AudioIn/Track.19/PostFxOut"),      # keyed from another track
+                       compressor(legacy="true"),                                           # a legacy model set to act
+                       compressor(Model="2"), compressor(LogEnvelope="false"), compressor(AutoReleaseControlOnOff="true"),
+                       compressor(SideChainEq_On="true", SideChainEq_Mode="4")):
+        assert als_import.stand_in(unplayable, "Compressor") is None
+
+
 def test_modes_without_a_stand_in_stay_placeholders():
     assert als_import.stand_in(eq8(mode=2), "Eq8") is None                       # mid/side EQ
     assert als_import.stand_in(utility(MidSideBalanceOn="true"), "StereoGain") is None

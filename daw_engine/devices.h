@@ -365,8 +365,91 @@ struct Compressor : Dsp
 };
 
 //==============================================================================
+// Fitted to recordings of Live 12.4's Saturator (2026-12-07). With its oversampling off, Live's
+// device is a curve applied sample by sample: Digital Clip is a clamp, Soft Sine is sin(pi/2 u)
+// clamped at 1, Sinoid Fold is the same sine left to fold, Medium Curve is 2u up to 1/3 then
+// 1 - (2 - 3u)^2 / 3 up to 2/3, and Analog Clip is a straight line up to 0.712 and a knee after
+// it (a fitted power curve, within 0.003 of Live up to u = 1.15). The DC filter is two one-pole
+// high-passes at 27.9 Hz before the drive; Soft Clip is the Analog Clip curve on the output.
+// Not covered: Colour with any amount set, Hard Curve, Bass Shaper and Waveshaper. Not cloned:
+// Live's oversampling, which delays the top octave by up to 1.8 samples and aliases less.
+// Unverified: whether Output comes before or after the output clip.
+struct Saturator : Dsp
+{
+    enum class Curve { analog, softSine, medium, sinoidFold, digital, unknown };
+    enum class Clip { none, soft, hard, unknown };
+
+    Saturator (double rate, const juce::var& p)
+        : curve (curveOf (text (p, "type", "analog_clip"))), clip (clipOf (text (p, "output_clip", "none"))),
+          drive (gainOf (number (p, "drive_db", 0.0))), output (gainOf (number (p, "output_db", 0.0))),
+          mix (juce::jlimit (0.0, 1.0, number (p, "mix", 1.0))), blockDc (flag (p, "dc_filter", false)),
+          first (OnePoleHighPass::at (rate, 27.86)), second (OnePoleHighPass::at (rate, 27.86)) {}
+
+    static Curve curveOf (const juce::String& name)
+    {
+        if (name == "analog_clip")   return Curve::analog;
+        if (name == "soft_sine")     return Curve::softSine;
+        if (name == "medium_curve")  return Curve::medium;
+        if (name == "sinoid_fold")   return Curve::sinoidFold;
+        if (name == "digital_clip")  return Curve::digital;
+        return Curve::unknown;
+    }
+
+    static Clip clipOf (const juce::String& name)
+    {
+        return name == "none" ? Clip::none : name == "soft" ? Clip::soft : name == "hard" ? Clip::hard : Clip::unknown;
+    }
+
+    static double analog (double u)
+    {
+        const double edge = 0.71211, power = 7.83281, v = std::abs (u);
+        if (v < edge)
+            return u;
+        const double z = juce::jmin (1.0, (v - edge) / (power * (1.0 - edge)));
+        return std::copysign (edge + (1.0 - edge) * (1.0 - std::pow (1.0 - z, power)), u);
+    }
+
+    double shaped (double u) const
+    {
+        switch (curve)
+        {
+            case Curve::softSine:    return std::sin (0.5 * pi * juce::jlimit (-1.0, 1.0, u));
+            case Curve::sinoidFold:  return std::sin (0.5 * pi * u);
+            case Curve::digital:     return juce::jlimit (-1.0, 1.0, u);
+            case Curve::medium:
+            {
+                const double v = std::abs (u);
+                return std::copysign (v < 1.0 / 3.0 ? 2.0 * v : v < 2.0 / 3.0 ? (3.0 - (2.0 - 3.0 * v) * (2.0 - 3.0 * v)) / 3.0 : 1.0, u);
+            }
+            default:                 return analog (u);
+        }
+    }
+
+    void process (float* left, float* right, int n) override
+    {
+        float* const side[2] = { left, right };
+        for (int ch = 0; ch < 2; ++ch)
+            for (int i = 0; i < n; ++i)
+            {
+                const double dry = side[ch][i];
+                double y = shaped (drive * (blockDc ? second.tick (first.tick (dry, ch), ch) : dry));
+                if (clip == Clip::soft)       y = analog (y);
+                else if (clip == Clip::hard)  y = juce::jlimit (-1.0, 1.0, y);
+                side[ch][i] = (float) ((1.0 - mix) * dry + mix * output * y);
+            }
+    }
+
+    const Curve curve;
+    const Clip clip;
+    const double drive, output, mix;
+    const bool blockDc;
+    OnePoleHighPass first, second;
+};
+
+//==============================================================================
 inline std::unique_ptr<Dsp> make (const juce::String& kind, double rate, const juce::var& params)
 {
+    if (kind == "saturator")    return std::make_unique<Saturator> (rate, params);
     if (kind == "compressor")   return std::make_unique<Compressor> (rate, params);
     if (kind == "utility")      return std::make_unique<Utility> (rate, params);
     if (kind == "eq")           return std::make_unique<Eq> (rate, params);
@@ -382,6 +465,10 @@ inline juce::String problem (const juce::String& kind, const juce::var& params)
     if (kind == "eq")
         if (const auto bad = Eq (48000.0, params).unknown; bad.isNotEmpty())
             return "eq has no band type " + bad;
+    if (kind == "saturator" && Saturator::curveOf (text (params, "type", "analog_clip")) == Saturator::Curve::unknown)
+        return "saturator has no curve called " + text (params, "type", "");
+    if (kind == "saturator" && Saturator::clipOf (text (params, "output_clip", "none")) == Saturator::Clip::unknown)
+        return "saturator has no output clip called " + text (params, "output_clip", "");
     if (kind == "compressor")
         if (const auto bad = Compressor (48000.0, params).unknown; bad.isNotEmpty())
             return "compressor has no model or sidechain filter called " + bad;

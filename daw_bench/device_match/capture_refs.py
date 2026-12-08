@@ -42,7 +42,9 @@ TRACK_PREFIX = "DM "
 # name its `device` to record the same one again around a different base, and may list `takes`
 # outright ({name: fraction, or the choice's number for a switch}) instead of a focus.
 # "<device> in sets" entries (added below) record the settings saved sets actually use, loaded
-# from the preset files set_presets.py wrote.
+# from the preset files set_presets.py wrote. An entry with `variants` ([{field: value}], fields
+# as a saved set names them) records presets written at exactly those values, which reaches
+# settings Live has no parameter for.
 def _eq_band_takes() -> list:
     """Band 3 alone (the others sit at 0 dB and pass the sound untouched): every filter type at
     several gains and Qs, with and without Adaptive Q, so each one's exact rule can be solved."""
@@ -102,6 +104,22 @@ DEVICES = {     # names as Live 12.4 shows them (read on 2026-12-06)
 
 
 DEVICES.update({f"{name} in sets": {"device": name, "presets": cls} for cls, name in set_presets.CLASSES.items()})
+
+_PLAIN = {"ColorOn": False, "PreDcFilter": False, "Oversampling": False, "PostClip": 0, "PostDrive": 0, "DryWet": 1, "BaseDrive": 0, "ColorDepth": 0}
+_COLOUR = {**_PLAIN, "Type": 6, "PreDrive": -20, "ColorOn": True, "ColorFrequency": 1000, "ColorWidth": 0.3}     # Digital Clip: a straight line here
+DEVICES.update({
+    # each curve read cleanly: no colour, no oversampling (which smears a sample-by-sample reading)
+    "Saturator curves": {"device": "Saturator", "presets": "Saturator", "variants":
+                         [{**_PLAIN, "Type": kind, "PreDrive": drive} for kind in (4, 0, 2) for drive in (-12, 0, 7.2, 15, 25)]},
+    # the Colour stage alone, on a signal the curve leaves untouched
+    "Saturator colour": {"device": "Saturator", "presets": "Saturator", "variants": [
+        _COLOUR, {**_COLOUR, "BaseDrive": 9}, {**_COLOUR, "BaseDrive": -18}, {**_COLOUR, "BaseDrive": 18},
+        {**_COLOUR, "ColorDepth": 12}, {**_COLOUR, "ColorDepth": -12},
+        {**_COLOUR, "ColorDepth": 12, "ColorFrequency": 300}, {**_COLOUR, "ColorDepth": 12, "ColorFrequency": 4000},
+        {**_COLOUR, "ColorDepth": 12, "ColorWidth": 0.1}, {**_COLOUR, "ColorDepth": 12, "ColorWidth": 1},
+        {**_COLOUR, "BaseDrive": 9, "ColorFrequency": 4000}, {**_COLOUR, "BaseDrive": 9, "ColorDepth": 12},
+        {**_COLOUR, "BaseDrive": 9, "ColorDepth": 12, "Oversampling": True}]},
+})
 
 
 class NotScratch(Exception):
@@ -170,16 +188,22 @@ def _delete_tracks(client, prefix: str = TRACK_PREFIX) -> None:
             client.send("delete_track", {"track_index": t["index"]})
 
 
-def preset_takes(client, cls: str) -> list:
-    """The presets set_presets.py wrote for one class, each with the browser address Live gives it."""
-    index = [e for e in json.loads((REFS / "set_presets.json").read_text()) if e["class"] == cls]
-    listing = client.send("get_browser_items_at_path", {"path": "user_library/Presets/Audio Effects/" + set_presets.FOLDER_NAME})
-    uris = {Path(item["name"]).stem: item["uri"] for item in listing["items"]}
-    absent = [e["file"] for e in index if Path(e["file"]).stem not in uris]
-    if absent:
-        raise RuntimeError(f"Live's browser does not list {len(absent)} of the presets yet (first: {absent[0]}); "
-                           "open the User Library in the browser once, or wait for it to rescan")
-    return [dict(e, uri=uris[Path(e["file"]).stem]) for e in index]
+def preset_takes(client, cls: str, index: list | None = None, wait_s: float = 30.0) -> list:
+    """The presets set_presets.py wrote for one class (or the given entries), each with the browser
+    address Live gives it. Live takes a moment to notice files that were only just written."""
+    if index is None:
+        index = [e for e in json.loads((REFS / "set_presets.json").read_text()) if e["class"] == cls]
+    until = time.time() + wait_s
+    while True:
+        listing = client.send("get_browser_items_at_path", {"path": "user_library/Presets/Audio Effects/" + set_presets.FOLDER_NAME})
+        uris = {Path(item["name"]).stem: item["uri"] for item in listing["items"]}
+        absent = [e["file"] for e in index if Path(e["file"]).stem not in uris]
+        if not absent:
+            return [dict(e, uri=uris[Path(e["file"]).stem]) for e in index]
+        if time.time() > until:
+            raise RuntimeError(f"Live's browser does not list {len(absent)} of the presets yet (first: {absent[0]}); "
+                               "open the User Library in the browser once, or wait for it to rescan")
+        time.sleep(2.0)
 
 
 def capture_device(client, device: str, spec: dict, signal: Path, out: Path, log=print) -> dict:
@@ -188,8 +212,9 @@ def capture_device(client, device: str, spec: dict, signal: Path, out: Path, log
 
     out.mkdir(parents=True, exist_ok=True)
     if "presets" in spec:
-        settings, missing = preset_takes(client, spec["presets"]), []
-        log(f"[{time.strftime('%H:%M:%S')}] {device}: {len(settings)} settings from saved sets")
+        written = set_presets.write_variants(out.name, spec["presets"], spec["variants"]) if "variants" in spec else None
+        settings, missing = preset_takes(client, spec["presets"], written), []
+        log(f"[{time.strftime('%H:%M:%S')}] {device}: {len(settings)} settings from " + ("presets written here" if written else "saved sets"))
     else:
         probe = int(client.send("create_track", {"kind": "audio", "index": -1, "name": TRACK_PREFIX + "probe"})["index"])
         client.send("insert_device", {"track_index": probe, "name": device})
@@ -219,7 +244,7 @@ def capture_device(client, device: str, spec: dict, signal: Path, out: Path, log
             shown = client.send("get_parameter_displays", {"track_index": track, "device_index": 0, "points": 2})
             (out / f"{n:03d}.json").write_text(json.dumps({
                 "device": device, "class_name": shown["class_name"], "set": {} if preset else setting,
-                "preset": {k: preset[k] for k in ("signature", "count", "on")} if preset else None,
+                "preset": {k: preset[k] for k in ("signature", "count", "on", "changes") if k in preset} if preset else None,
                 "params": {p["name"]: [p["value"], p["display"]] for p in shown["params"]}}, indent=1))
             specs.append((SimpleNamespace(kind="regular", name=name), out / f"{n:03d}.wav"))
         results = capture_batch(client, specs, start_bar=1, bars=BARS)

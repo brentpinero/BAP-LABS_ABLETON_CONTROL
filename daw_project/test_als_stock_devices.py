@@ -93,6 +93,22 @@ def test_a_compressor_the_engine_cannot_play_yet_stays_a_placeholder():
         assert als_import.stand_in(unplayable, "Compressor") is None
 
 
+def saturator(**changes) -> ET.Element:
+    values = {"PreDrive": "1.71428776", "PreDcFilter": "false", "Type": "1", "ColorOn": "true", "BaseDrive": "0", "ColorDepth": "0",
+              "PostClip": "1", "PostDrive": "-3", "DryWet": "0.62", **changes}
+    return ET.fromstring(f'<Saturator>{"".join(manual(tag, value) for tag, value in values.items())}<Oversampling Value="true"/></Saturator>')
+
+
+def test_a_saturator_carries_over_unless_colour_or_an_unfitted_curve_is_in_play():
+    assert als_import.stand_in(saturator(), "Saturator") == {"kind": "saturator", "params": {
+        "type": "soft_sine", "drive_db": 1.71428776, "dc_filter": False, "output_clip": "soft", "output_db": -3.0, "mix": 0.62}}
+    assert als_import.stand_in(saturator(ColorOn="false", BaseDrive="8.2", Type="5"), "Saturator")["params"]["type"] == "sinoid_fold"   # colour set but off
+    for unplayable in (saturator(BaseDrive="8.2"), saturator(ColorDepth="-9"),            # colour doing something
+                       saturator(Type="4"), saturator(Type="2"), saturator(Type="7")):    # Hard Curve, Bass Shaper, Waveshaper
+        assert als_import.stand_in(unplayable, "Saturator") is None
+    assert als_import.stand_in(ET.fromstring("<Saturator/>"), "Saturator") is None
+
+
 def test_modes_without_a_stand_in_stay_placeholders():
     assert als_import.stand_in(eq8(mode=2), "Eq8") is None                       # mid/side EQ
     assert als_import.stand_in(utility(MidSideBalanceOn="true"), "StereoGain") is None

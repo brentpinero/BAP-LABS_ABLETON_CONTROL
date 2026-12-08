@@ -122,7 +122,8 @@ def stand_in(device: ET.Element, name: str) -> Optional[dict]:
     there is none yet. The set stores real units (Hz, dB, linear gain), which carry straight over.
     Not covered: Utility's mid/side balance and legacy gain, EQ Eight's left/right and mid/side modes
     and its Live 8 shelf scaling, and a Compressor that is keyed from another track, uses the
-    "Lin" envelope, auto release or the Expand model, or is a legacy one set to act."""
+    "Lin" envelope, auto release or the Expand model, or is a legacy one set to act, and a Saturator
+    with any Colour amount set or one of the Hard Curve, Bass Shaper and Waveshaper types."""
     if any(name.lower() == a or name.lower().startswith(a + " ") for a in ANALYSERS):     # the name, or "<name> 5.3.amxd"
         return {"kind": "passthrough", "params": {}}
     if device.tag == "StereoGain" and _v(device, "MidSideBalanceOn", "false") == "false" and _v(device, "LegacyMode", "false") == "false":
@@ -147,7 +148,20 @@ def stand_in(device: ET.Element, name: str) -> Optional[dict]:
                                          "adaptive_q_shelves": _v(device, "AdaptiveQAffectsShelves", "false") == "true"}}
     if device.tag == "Compressor2":
         return _compressor(device)
+    if device.tag == "Saturator" and device.find("PreDrive/Manual") is not None:
+        curve = SATURATOR_CURVES[int(_f(device, "Type/Manual", 0))]
+        coloured = _on(device, "ColorOn") and (_f(device, "BaseDrive/Manual", 0.0) != 0.0 or _f(device, "ColorDepth/Manual", 0.0) != 0.0)
+        if curve is None or coloured:
+            return None
+        return {"kind": "saturator", "params": {
+            "type": curve, "drive_db": _f(device, "PreDrive/Manual", 0.0), "dc_filter": _on(device, "PreDcFilter"),
+            "output_clip": ("none", "soft", "hard")[int(_f(device, "PostClip/Manual", 0))],
+            "output_db": _f(device, "PostDrive/Manual", 0.0), "mix": _f(device, "DryWet/Manual", 1.0)}}
     return None
+
+
+# Live's order; None where the engine has no curve yet (Bass Shaper, Hard Curve, Waveshaper)
+SATURATOR_CURVES = ("analog_clip", "soft_sine", None, "medium_curve", None, "sinoid_fold", "digital_clip", None)
 
 
 SIDECHAIN_EQ = ("lowshelf", "bell", "highshelf", "lowpass", "peak", "highpass")       # Live's order

@@ -6,9 +6,12 @@ test_set_presets.py — the settings saved sets use, found and written as Live p
 from __future__ import annotations
 
 import gzip
+import json
 import sys
 import xml.etree.ElementTree as ET
 from pathlib import Path
+
+import pytest
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
@@ -52,5 +55,16 @@ def test_settings_are_counted_once_each_and_written_as_presets(tmp_path, monkeyp
     assert root.find("Compressor2/On/Manual").get("Value") == "true"
     assert root.find("Compressor2").attrib == {}                                  # no Id: Live refuses a preset that has one
     assert set(index[0]) == {"class", "device", "signature", "count", "on", "file"} and index[0]["signature"] in file.name
+
+    variants = sp.write_variants("probe", "Compressor2", [{"Threshold": 0.25, "SideChain/RoutedInput/Routable/Target": "AudioIn/None"},
+                                                          {"On": False}], library)
+    assert [v["signature"] for v in variants] == ["v-probe-00", "v-probe-01"] and variants[0]["count"] == 0
+    first = ET.fromstring(gzip.open(sp.folder(library) / variants[0]["file"]).read())[0]
+    assert first.find("Threshold/Manual").get("Value") == "0.25" and first.find("SideChain/RoutedInput/Routable/Target").get("Value") == "AudioIn/None"
+    assert (tmp_path / "refs" / "set_presets" / variants[1]["file"]).exists()                # match.py imports the settings from here
+    assert len(sp.write_variants("probe", "Compressor2", [{"Threshold": 0.5}], library)) == 1
+    assert [e["signature"] for e in json.loads((tmp_path / "refs" / "variant_presets.json").read_text())] == ["v-probe-00"]     # a rerun replaces its own
+    with pytest.raises(RuntimeError, match="no field"):
+        sp.write_variants("probe", "Compressor2", [{"Nothing": 1}], library)
 
     assert sp.remove(library) and not sp.folder(library).exists() and not sp.remove(library)

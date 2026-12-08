@@ -95,6 +95,43 @@ def test_compressor_follows_its_curve_makeup_and_lookahead(dry):
     assert match.null_dbfs(idle, audio) < -120
 
 
+def test_saturator_applies_its_curve_sample_by_sample(dry):
+    work, audio = dry
+    half_pi = np.pi / 2
+    drive = 10 ** (6 / 20)
+
+    def got(name, **params):
+        return match.through("saturator", params, work, name)
+
+    assert match.null_dbfs(got("sat_sine", type="soft_sine", drive_db=6.0), np.sin(half_pi * np.clip(drive * audio, -1, 1))) < -110
+    assert match.null_dbfs(got("sat_fold", type="sinoid_fold", drive_db=6.0), np.sin(half_pi * drive * audio)) < -110
+    assert match.null_dbfs(got("sat_digital", type="digital_clip", drive_db=6.0, output_db=-6.0), np.clip(drive * audio, -1, 1) / drive) < -110
+    v = np.abs(drive * audio)
+    medium = np.sign(audio) * np.where(v < 1 / 3, 2 * v, np.where(v < 2 / 3, (3 - (2 - 3 * v) ** 2) / 3, 1.0))
+    assert match.null_dbfs(got("sat_medium", type="medium_curve", drive_db=6.0), medium) < -110
+    analog = got("sat_analog", type="analog_clip", drive_db=6.0)
+    quiet = np.abs(drive * audio) < 0.7                                         # a straight line under the knee, never past 1 above it
+    assert np.max(np.abs(analog - drive * audio)[quiet]) < 1e-6 and np.max(np.abs(analog)) <= 1.0
+    assert np.all(np.abs(analog)[~quiet] <= np.abs(drive * audio)[~quiet] + 1e-6)
+    half = got("sat_half", type="digital_clip", drive_db=6.0, mix=0.5)
+    assert match.null_dbfs(half, 0.5 * audio + 0.5 * np.clip(drive * audio, -1, 1)) < -110
+    soft = got("sat_soft", type="digital_clip", drive_db=6.0, output_clip="soft")
+    assert np.max(np.abs(soft)) < 0.91 and match.null_dbfs(soft[~quiet], analog[~quiet]) > -60     # the clamp's 1.0 comes out as the knee's 0.90
+
+
+def test_saturator_dc_filter_takes_out_an_offset_only(dry):
+    work, audio = dry
+    filtered = match.through("saturator", {"type": "digital_clip", "dc_filter": True}, work, "sat_dc")
+    response = match.response_db(audio, filtered)
+    assert abs(response[int(np.argmin(np.abs(match.RESPONSE_HZ - 1000.0)))]) < 0.01
+    assert response[0] == pytest.approx(-20 * np.log10(1 + (27.86 / match.RESPONSE_HZ[0]) ** 2), abs=0.2)     # two one-poles at 27.9 Hz
+
+
+def test_an_unknown_saturator_curve_fails_the_render(tmp_path):
+    with pytest.raises(RuntimeError, match="hard_curve"):
+        match.through("saturator", {"type": "hard_curve"}, tmp_path)
+
+
 def test_eq_bands_follow_the_filter_maths(dry):
     work, audio = dry
     one = match.through("eq", {"bands": [{"type": "bell", "hz": 1000, "q": 1.0, "gain_db": 6.0}]}, work, "bell")

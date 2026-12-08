@@ -113,6 +113,38 @@ def write(found: dict, user_library: Path = USER_LIBRARY, skip_unused: bool = Tr
     return index
 
 
+def write_variants(name: str, cls: str, variants: list, user_library: Path = USER_LIBRARY) -> list:
+    """Presets at settings chosen here, including ones Live offers no parameter for (a Saturator's
+    oversampling): the commonest saved-set preset of the class with `variants` ([{field: value}])
+    written over it. A field is a path under the device ("PreDrive", "SideChain/OnOff"); its
+    Manual value is set if it has one, else its own. Returns their index entries, also kept in
+    refs/variant_presets.json."""
+    saved = [e for e in json.loads((REFS / "set_presets.json").read_text()) if e["class"] == cls]
+    if not saved:
+        raise RuntimeError(f"no saved-set preset of {cls} to start from; run set_presets.py sets.txt --write first")
+    root = ET.fromstring(gzip.open(REFS / "set_presets" / saved[0]["file"]).read())
+    out = folder(user_library)
+    out.mkdir(parents=True, exist_ok=True)
+    entries = []
+    for i, changes in enumerate(variants):
+        device = copy.deepcopy(root[0])
+        for field, value in changes.items():
+            target = device.find(field)
+            if target is None:
+                raise RuntimeError(f"{cls} has no field {field}")
+            target = target.find("Manual") if target.find("Manual") is not None else target
+            target.set("Value", {True: "true", False: "false"}.get(value, str(value)) if isinstance(value, bool) else str(value))
+        signature = f"v-{name}-{i:02d}"
+        file = out / f"{cls} {signature}.adv"
+        file.write_bytes(preset_bytes(device, dict(root.attrib)))
+        shutil.copyfile(file, REFS / "set_presets" / file.name)
+        entries.append({"class": cls, "device": CLASSES[cls], "signature": signature, "count": 0, "on": 1, "file": file.name, "changes": changes})
+    index = REFS / "variant_presets.json"
+    kept = [e for e in (json.loads(index.read_text()) if index.exists() else []) if not e["signature"].startswith(f"v-{name}-")]
+    index.write_text(json.dumps(kept + entries, indent=1))
+    return entries
+
+
 def remove(user_library: Path = USER_LIBRARY) -> bool:
     out = folder(user_library)
     if out.is_dir():

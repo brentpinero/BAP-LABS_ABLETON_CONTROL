@@ -27,7 +27,7 @@ from pathlib import Path
 
 import numpy as np
 import soundfile as sf
-from scipy.signal import correlate
+from scipy.signal import butter, correlate, sosfilt
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
@@ -162,7 +162,19 @@ def compressor_from_live(p: dict) -> dict:
     return params
 
 
-FROM_LIVE = {"Compressor": ("compressor", compressor_from_live), "Utility": ("utility", utility_from_live), "EQ Eight": ("eq", eq_from_live)}
+def saturator_from_live(p: dict) -> dict:
+    """Live's Saturator parameters as the engine's, or None where the clone has no such curve or the
+    Colour stage is doing something."""
+    curve = {"Analog Clip": "analog_clip", "Soft Sine": "soft_sine", "Medium Curve": "medium_curve", "Sinoid Fold": "sinoid_fold",
+             "Digital Clip": "digital_clip"}.get(p["Type"][1])
+    if curve is None or (p["Color On"][1] == "On" and (p["Color Amt Low"][0] != 0.5 or p["Color Amt Hi"][0] != 0.5)):
+        return None
+    shown = lambda name: float(p[name][1].split()[0])
+    return {"type": curve, "drive_db": shown("Drive"), "dc_filter": p["Pre Dc Filter"][1] == "On",
+            "output_clip": p["Post Clip Mode"][1].split()[0].lower().replace("no", "none"), "output_db": shown("Output"), "mix": p["Dry/Wet"][0]}
+
+
+FROM_LIVE = {"Compressor": ("compressor", compressor_from_live), "Saturator": ("saturator", saturator_from_live), "Utility": ("utility", utility_from_live), "EQ Eight": ("eq", eq_from_live)}
 
 
 def against_live(recorded: str, take: int, workdir: str | Path) -> dict:
@@ -181,22 +193,28 @@ def against_live(recorded: str, take: int, workdir: str | Path) -> dict:
         kind, convert = FROM_LIVE[meta["device"]]
         params = convert(meta["params"])
     if params is None:
-        return {"take": take, "set": {k: meta["params"][k][1] for k in meta["set"]}, "preset": meta.get("preset"), "left_db": None, "peak_dbfs": None}
+        return {"take": take, "set": {k: meta["params"][k][1] for k in meta["set"]}, "preset": meta.get("preset"), "left_db": None,
+                "low_db": None, "peak_dbfs": None}
     live, rate = sf.read(folder / f"{take:03d}.wav", dtype="float64")
     clone = through(kind, params, workdir, f"{kind}_{take:03d}", source=folder / f"dry_{take // PER_PASS:02d}.wav")
     clone = np.clip(clone, -FULL_SCALE, FULL_SCALE)          # Live recorded to 24-bit files, which stop at full scale
     n, skip = min(len(live), len(clone)), rate // 2
     left = live[skip:n] - clone[skip:n]
+    low = sosfilt(butter(6, LOW, fs=rate, output="sos"), np.stack([left, live[skip:n]]), axis=1)
     return {"take": take, "set": {k: meta["params"][k][1] for k in meta["set"]}, "preset": meta.get("preset"),
+            "low_db": float(20 * np.log10(np.sqrt(np.mean(low[0] ** 2)) / (np.sqrt(np.mean(low[1] ** 2)) + 1e-30) + 1e-30)),
             "left_db": float(20 * np.log10(np.sqrt(np.mean(left ** 2)) / (np.sqrt(np.mean(live[skip:n] ** 2)) + 1e-30) + 1e-30)),
             "peak_dbfs": float(20 * np.log10(np.max(np.abs(left)) + 1e-30))}
 
 
 SCORED = ("Utility", "Utility bass mono", "EQ Eight", "EQ Eight bands", "Compressor", "Utility in sets", "EQ Eight in sets",
-          "Compressor in sets")
+          "Compressor in sets", "Saturator", "Saturator in sets")
+LOW = 4000.0                                                 # Hz; below it Live's oversampled devices add no delay
 
 
 def label(row: dict) -> str:
+    if row["preset"] and "changes" in row["preset"]:
+        return ", ".join(f"{k} {v}" for k, v in row["preset"]["changes"].items())
     if row["preset"]:
         return f"a setting used {row['preset']['count']} times in the saved sets ({row['preset']['signature']})"
     return ", ".join(f"{k} {v}" for k, v in row["set"].items()) or "as loaded"
@@ -205,7 +223,9 @@ def label(row: dict) -> str:
 def main(argv: list) -> int:
     work = REFS / "_work"
     lines = ["# Clones against Live", "",
-             "What is left of (Live's recording - the clone's render of the same input), relative to the recording.",
+             "What is left of (Live's recording - the clone's render of the same input), relative to the recording,",
+             "over the whole band and below 4 kHz (Live's oversampled devices shift the phase of the top octave,",
+             "which leaves a large full-band figure for a difference that is a delay of under two samples).",
              "Made by `python daw_bench/device_match/match.py`; the recordings themselves are not committed.", ""]
     for device in argv or sorted(SCORED):
         folder = REFS / device.lower().replace(" ", "_")
@@ -217,8 +237,9 @@ def main(argv: list) -> int:
         covered = sum(u for u, r in zip(uses, rows) if r["left_db"] is not None)
         lines += [f"## {device}: {len(done)} of {len(rows)} takes scored, worst {max(done):.1f} dB, median {float(np.median(done)):.1f} dB"
                   + (f"; they cover {covered} of the {sum(uses)} devices in the saved sets" if sum(uses) else ""), "",
-                  "| Take | Changed from the device as loaded | Left over (dB) | Peak (dBFS) |", "|---|---|---|---|"]
-        lines += [f"| {r['take']:03d} | {label(r)} | " + ("no stand-in yet | |" if r["left_db"] is None else f"{r['left_db']:.1f} | {r['peak_dbfs']:.1f} |")
+                  "| Take | Changed from the device as loaded | Left over (dB) | Below 4 kHz (dB) | Peak (dBFS) |", "|---|---|---|---|---|"]
+        lines += [f"| {r['take']:03d} | {label(r)} | "
+                  + ("no stand-in yet | | |" if r["left_db"] is None else f"{r['left_db']:.1f} | {r['low_db']:.1f} | {r['peak_dbfs']:.1f} |")
                   for r in rows] + [""]
     (HERE / "RESULTS.md").write_text("\n".join(lines))
     print("\n".join(lines))

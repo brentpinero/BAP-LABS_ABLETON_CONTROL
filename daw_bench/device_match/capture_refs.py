@@ -18,6 +18,7 @@ Output: daw_bench/device_match/refs/<device>/ (not committed).
 """
 from __future__ import annotations
 
+import gzip
 import json
 import sys
 import time
@@ -120,6 +121,13 @@ DEVICES.update({
         {**_COLOUR, "BaseDrive": 9, "ColorFrequency": 4000}, {**_COLOUR, "BaseDrive": 9, "ColorDepth": 12},
         {**_COLOUR, "BaseDrive": 9, "ColorDepth": 12, "Oversampling": True}]},
 })
+# "key": the device takes a key from another track. A key track plays match_signal.key(), each
+# device's input `io` is pointed at it (`channel`: the tap), the programme is the steady tone,
+# and the key is recorded beside the takes as key_NN.wav. "contains" keeps only the presets
+# whose file mentions the text (one Max for Live device among several).
+DEVICES["Ducker keyed"] = {"device": "Max Audio Effect", "presets": "MxDeviceAudioEffect", "contains": "GMaudio-Ducker",
+                           "key": {"io": 1, "channel": "Post Mixer"}}
+
 # Measured: the Colour stage is invisible while the curve is a straight line (it lifts before the
 # curve and takes the same lift out after). So its shape is read through Soft Sine, where the
 # sweep's level at each frequency says how hard the curve was driven there.
@@ -218,8 +226,12 @@ def capture_device(client, device: str, spec: dict, signal: Path, out: Path, log
     out.mkdir(parents=True, exist_ok=True)
     if "presets" in spec:
         written = set_presets.write_variants(out.name, spec["presets"], spec["variants"]) if "variants" in spec else None
+        if "contains" in spec:
+            written = [e for e in json.loads((REFS / "set_presets.json").read_text()) if e["class"] == spec["presets"]
+                       and spec["contains"].encode() in gzip.open(REFS / "set_presets" / e["file"]).read()]
         settings, missing = preset_takes(client, spec["presets"], written), []
-        log(f"[{time.strftime('%H:%M:%S')}] {device}: {len(settings)} settings from " + ("presets written here" if written else "saved sets"))
+        log(f"[{time.strftime('%H:%M:%S')}] {device}: {len(settings)} settings from "
+            + ("presets written here" if "variants" in spec else "saved sets"))
     else:
         probe = int(client.send("create_track", {"kind": "audio", "index": -1, "name": TRACK_PREFIX + "probe"})["index"])
         client.send("insert_device", {"track_index": probe, "name": device})
@@ -229,11 +241,16 @@ def capture_device(client, device: str, spec: dict, signal: Path, out: Path, log
         settings, missing = settings_for(described["params"], spec)
         log(f"[{time.strftime('%H:%M:%S')}] {device}: {len(described['params'])} parameters, {len(settings)} settings"
             + (f", not in this Live: {missing}" if missing else ""))
-    done = 0
+    done, keyed = 0, spec.get("key")
+    if keyed:
+        signal, key_file = signals.write(REFS / "steady_signal.wav", signals.steady()), signals.write(REFS / "key_signal.wav", signals.key())
     for first in range(0, len(settings), PER_PASS):
         chunk = list(enumerate(settings))[first:first + PER_PASS]
         specs = [(SimpleNamespace(kind="regular", name=TRACK_PREFIX + "dry"), out / f"dry_{first // PER_PASS:02d}.wav")]
         _add_source(client, TRACK_PREFIX + "dry", signal, None)
+        if keyed:
+            key_track = _add_source(client, TRACK_PREFIX + "key", key_file, None)
+            specs.append((SimpleNamespace(kind="regular", name=TRACK_PREFIX + "key"), out / f"key_{first // PER_PASS:02d}.wav"))
         for n, setting in chunk:
             name = f"{TRACK_PREFIX}{n:03d}"
             preset = setting if "presets" in spec else None
@@ -243,6 +260,9 @@ def capture_device(client, device: str, spec: dict, signal: Path, out: Path, log
                 if not client.send("get_set_snapshot", {"params": "none", "clips": False, "first": track, "count": 1})["tracks"][0]["devices"]:
                     log(f"[{time.strftime('%H:%M:%S')}] {device}: Live did not load {preset['file']}; skipped")
                     continue
+            if keyed:
+                client.send("set_device_audio_input", {"track_index": track, "device_index": 0, "io_index": keyed["io"],
+                                                       "source_index": key_track, "channel": keyed["channel"]})
             for param, value in ({} if preset else setting).items():
                 client.send("set_device_parameter_by_name",
                             {"track_index": track, "device_index": 0, "param_name": param, "value": value})
@@ -255,7 +275,7 @@ def capture_device(client, device: str, spec: dict, signal: Path, out: Path, log
         results = capture_batch(client, specs, start_bar=1, bars=BARS)
         _delete_tracks(client)
         failed = [str(s[1].name) + ": " + r["error"] for s, r in zip(specs, results) if not r["ok"]]
-        done += sum(r["ok"] for r in results[1:])
+        done += sum(r["ok"] for s, r in zip(specs, results) if s[1].name[0].isdigit())
         log(f"[{time.strftime('%H:%M:%S')}] {device}: pass {first // PER_PASS + 1}, {done}/{len(settings)} recorded"
             + (f"; FAILED {failed}" if failed else ""))
     return {"device": device, "settings": len(settings), "recorded": done, "missing": missing}

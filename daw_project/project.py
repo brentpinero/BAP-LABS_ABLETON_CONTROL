@@ -56,7 +56,8 @@ from typing import Any, Dict, Iterator, List, NamedTuple, Optional
 
 FORMAT = 1
 FILE = "project.jsonl"
-NATIVE_KINDS = ("passthrough", "utility", "eq", "compressor", "saturator")     # the engine's own devices (daw_engine/devices.h)
+NATIVE_KINDS = ("passthrough", "utility", "eq", "compressor", "saturator", "ducker")     # the engine's own devices (daw_engine/devices.h)
+KEYED_KINDS = ("compressor", "ducker")       # devices whose "sidechain" names the track that keys them (tapped after its fader)
 HISTORY = "history.jsonl"       # undo/redo stacks; local working state, safe to delete or gitignore
 HISTORY_LIMIT = 200
 # what automation points may drive, per kind of target (a device: any parameter of its plugin)
@@ -78,8 +79,8 @@ SCHEMA: Dict[str, Kind] = {
     "project": Kind(0, "", {"format": int, "tempo": _NUM, "time_sig": list}, {}, ()),
     "track":   Kind(1, "t", {"name": str, "order": _NUM}, {"parent": ("track",)}, ("order",),
                     {"volume_db": 0.0, "pan": 0.0, "mute": False}),
-    "device":  Kind(2, "d", {"track": str, "order": _NUM, "plugin": dict}, {"track": ("track", "project")},
-                    ("track", "order")),
+    "device":  Kind(2, "d", {"track": str, "order": _NUM, "plugin": dict},
+                    {"track": ("track", "project"), "sidechain": ("track",)}, ("track", "order")),
     "clip":    Kind(3, "c", {"track": str, "start": _NUM, "length": _NUM, "type": str}, {"track": ("track",)},
                     ("track", "start")),
     "note":    Kind(4, "n", {"clip": str, "start": _NUM, "length": _NUM, "pitch": int, "velocity": int},
@@ -138,6 +139,10 @@ def _check(record: dict, records: Dict[str, dict]) -> None:
         allowed = AUTOMATABLE.get(records[record["target"]]["kind"])      # None: a device, any of its plugin's parameters
         if allowed is not None and record["param"] not in allowed:
             raise ProjectError(f"{rid}: {record['param']!r} cannot be automated on a {records[record['target']]['kind']}; {allowed} can")
+    if kind == "device" and record.get("sidechain") is not None:
+        key = records[record["sidechain"]]
+        if record["plugin"].get("kind") not in KEYED_KINDS or key.get("type") == "group" or key["id"] == record["track"]:
+            raise ProjectError(f"{rid}: only a built-in {' or '.join(KEYED_KINDS)} takes a key, from an audio or return track other than its own")
     if kind == "send" and (records[record["to"]].get("type") != "return" or record["to"] == record["track"]):
         raise ProjectError(f"{rid}: a send goes to a return track other than its own")
 

@@ -145,11 +145,20 @@ def test_an_imported_stand_in_reaches_the_engine_as_one_of_its_own_devices(tmp_p
         rd.compile_job(p, tmp_path)
 
 
-def test_a_ducker_with_no_key_routed_passes_audio_and_a_keyed_one_stays_a_placeholder():
-    def ducker(target):
+def test_a_ducker_passes_audio_with_no_key_and_takes_its_key_from_a_tracks_output():
+    def ducker(target, **knobs):
+        knobs = {"Amount": 100, "Hold": 339.89502, "Release": 347.416656, "Curve": 0, "Envelope Mode": 0, "Invert": 0, **knobs}
         return ET.fromstring(f'<MxDeviceAudioEffect><InRoutings><MxDInRoutable Id="0"><Routable><Target Value="{target}"/></Routable>'
-                             '</MxDInRoutable></InRoutings></MxDeviceAudioEffect>')
+                             '</MxDInRoutable></InRoutings>' + "".join(
+                                 f'<MxDFloatParameter Id="{i}"><ShortName Value="{k}"/><Timeable><Manual Value="{v}"/></Timeable></MxDFloatParameter>'
+                                 for i, (k, v) in enumerate(knobs.items())) + '</MxDeviceAudioEffect>')
     name = "BAP_LABS-GMaudio-Ducker-1.6.amxd"
     assert als_import.stand_in(ducker("AudioIn/None"), name) == {"kind": "passthrough", "params": {}}
-    assert als_import.stand_in(ducker("AudioIn/Track.12/PostFxOut"), name) is None
+    found = als_import.stand_in(ducker("AudioIn/Track.12/TrackOut"), name)
+    assert found["kind"] == "ducker" and found["sidechain"] == "t12"
+    assert found["params"] == pytest.approx({"amount": 1.0, "hold_ms": 40.0, "release_ms": 125.0}, abs=0.05)   # as Live displays them
+    assert als_import.stand_in(ducker("AudioIn/Track.12/TrackOut", Release=199.306427, Amount=50), name)["params"] == pytest.approx(
+        {"amount": 0.5, "hold_ms": 40.0, "release_ms": 46.2}, abs=0.05)
+    assert als_import.stand_in(ducker("AudioIn/Track.12/PostFxOut"), name) is None           # another tap: not recorded
+    assert als_import.stand_in(ducker("AudioIn/Track.12/TrackOut", Curve=0.5), name) is None   # another release curve: not recorded
     assert als_import.stand_in(ducker("AudioIn/None"), "Some Other Device.amxd") is None

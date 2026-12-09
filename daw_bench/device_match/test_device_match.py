@@ -147,3 +147,13 @@ def test_capture_and_probes_refuse_a_real_project():
     client.ctx._song.tracks[1].arrangement_clips = [fake.Clip(0.0, 4.0, notes=[])]
     with pytest.raises(cr.NotScratch, match="1 clips"):
         cr.require_scratch_set(client)
+
+
+def test_the_key_and_the_steady_programme_line_up():
+    key, steady = signals.key(), signals.steady()
+    assert key.shape == steady.shape == (int(signals.SECONDS * signals.RATE), 2)
+    assert np.max(np.abs(key)) <= 1.0 and abs(20 * np.log10(np.max(np.abs(steady))) - signals.STEADY_DB) < 0.01
+    at = int(signals.KEY_SECTIONS["levels"][0] * signals.RATE)
+    peaks = [np.max(np.abs(key[at + int(0.5 * n * signals.RATE):][:int(0.1 * signals.RATE), 0])) for n in range(len(signals.KEY_LEVELS_DB))]
+    assert np.allclose([20 * np.log10(p) for p in peaks], signals.KEY_LEVELS_DB, atol=0.05)          # the stepped bursts
+    assert not np.any(key[int(20.0 * signals.RATE):int(20.5 * signals.RATE), 0])                  # silence to release into

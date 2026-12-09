@@ -69,19 +69,23 @@ def _db_ramp(points: list) -> list:
     return out
 
 
-def _chain(devices: list, directory: Path, automation=lambda device: {}) -> list:
+def _chain(devices: list, directory: Path, automation=lambda device: {}, index: Optional[dict] = None) -> list:
     """Engine slots for a chain of device records (devices that cannot play are left out).
-    `automation(device id)` gives a device's parameter curves."""
+    `automation(device id)` gives a device's parameter curves; `index` gives each track's place
+    in the job. A keyed device whose key track is not in the job (a stem) is left out: with no
+    key it would act on its own signal, which it never does in the song."""
     chain = []
     for device in devices:
-        if not playable(device):
+        key = device.get("sidechain")
+        if not playable(device) or (key and key not in (index or {})):
             continue
         if native(device):
             if device["plugin"].get("kind") not in NATIVE_KINDS:
                 raise ProjectError(f"{device['id']}: no built-in device called {device['plugin'].get('kind')!r} (have {NATIVE_KINDS})")
             if device.get("state") or automation(device["id"]):
                 raise ProjectError(f"{device['id']}: built-in devices take params only (no preset file or automation yet)")
-            chain.append({"native": device["plugin"]["kind"], "params": device.get("params", {})})
+            chain.append({"native": device["plugin"]["kind"], "params": device.get("params", {}),
+                          **({"sidechain": index[key]} if key else {})})
             continue
         slot = {k: v for k, v in device["plugin"].items() if k in PLUGIN_FIELDS}
         if device.get("state"):
@@ -208,11 +212,11 @@ def compile_job(project: Project, directory: str | Path, seconds: Optional[float
                                   **({"automation": ramp} if (ramp := curves(send["id"], in_db=("level_db",)).get("level_db")) else {})}
                                  for send in children.get(("send", track["id"]), [])
                                  if solo is None and by_id[send["to"]].get("type") == "return"],
-                       "chain": _chain(children.get(("device", track["id"]), []), directory, curves), "clips": clips})
+                       "chain": _chain(children.get(("device", track["id"]), []), directory, curves, index), "clips": clips})
     return {"block": 512, "sum_64bit": True,
             "master_volume_db": 0.0 if prefader else head.get("master_volume_db", 0.0),
             "master_volume_automation": [] if prefader else curves("project", in_db=("master_volume_db",)).get("master_volume_db", []),
-            "master_chain": [] if solo is not None else _chain(children.get(("device", "project"), []), directory, curves),
+            "master_chain": [] if solo is not None else _chain(children.get(("device", "project"), []), directory, curves, index),
             "sample_rate": head.get("sample_rate", 48000), "tempo": head["tempo"],
             "seconds": seconds if seconds is not None else mix_seconds(project),
             "missing_audio_clips": missing, "project_tracks": tracks}

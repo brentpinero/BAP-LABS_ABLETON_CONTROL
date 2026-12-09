@@ -40,17 +40,31 @@ Fitted to recordings of Live 12.4.16 at 44.1 kHz (`RESULTS.md` has every take):
 | EQ Eight (stereo mode) | 74 swept takes null at -92 dB or better. The sets' own settings: 73 of 75 at -116 dB or better; the other two use the oversampled mode, which is not copied (-28 and -45 dB) | 166 of 225 play; mid/side mode (22) and Live 8 shelf scaling (14) do not |
 | Compressor (peak and RMS, Log envelope) | 21 swept takes null at -46 dB or better (median -70); the sets' settings, imported as a set would be, at -89 dB or better | 345 of 356; the other 11 are keyed from another track |
 | Saturator (Analog Clip, Soft Sine, Medium Curve, Hard Curve, Sinoid Fold, Digital Clip) | With Live's oversampling off: -46 to -115 dB (Hard Curve -109 or better, Analog Clip -61 or better up to 25 dB of drive). With it on: about -50 dB below 4 kHz, -12 dB over the whole band, because Live delays the top octave by up to 1.8 samples | 113 of 157; the rest have a Colour amount set |
-| GMaudio Ducker (Max for Live) | With no key routed it passes the audio (75 recorded settings, -130 dB or exact) | 122 of 300; the other 178 are keyed from another track |
+| GMaudio Ducker (Max for Live) | With no key routed it passes the audio (75 recorded settings, -130 dB or exact). Keyed (13 recordings at the sets' settings, a 1 kHz tone ducked by a test key): -39 dB on kick-like hits and short bursts, -42 dB on single-sample clicks; -16 dB on held tones and -5 dB on 250 ms bursts of noise, where Live triggers again and the stand-in does not | 296 of 300 (122 with no key, 174 keyed from a track's output); the other 4 sit inside racks with parallel chains, which are not imported yet |
 | Meters | Pass the audio through | 20 |
 
-**805 of the 1,591 devices the engine could not play now play** (279 before fitting; the cut line is 1,352).
+**979 of the 1,591 devices the engine could not play now play** (279 before fitting; the cut line is 1,352).
 
 What the recordings showed that the plan did not expect:
 
 - 305 of the 356 Compressors do nothing in those sets: 230 are keyed from "No Input" and 75 are
   legacy ones at a 0 dB threshold. Live passes the audio unchanged in both cases (measured).
-- The Max for Live devices are mostly a volume ducker (300 of 331). 178 are keyed from other
-  tracks: they need sidechain routing in the engine and recordings with a key signal.
+- The Max for Live devices are mostly a volume ducker (300 of 331), 178 of them keyed from other
+  tracks. The engine's own devices can now take another track's output as a key (`sidechain` on
+  a device record; groups cannot be key sources), and the ducker was recorded with a key routed
+  in ("Ducker keyed", key signal in `match_signal.key`). What it does: every hit of the key,
+  whatever its level from 0 to -30 dBFS, fades the track to silence over the 10 ms before the hit,
+  holds for Hold, and lets go over Release along x - 0.05 sin(2 pi x). All its settings in the
+  sets are Amount 100 %, Hold 40 ms, Curve 0; Release is 125 ms on all but two.
+- What Live's ducker counts as a hit is not found. One hit per kick, burst or click is right. On a
+  key that stays loud Live hits again: 140 to 170 ms into most 250 ms bursts of noise, once 322 ms
+  into a held 1 kHz tone, at the end of a held 60 Hz tone. No fast-against-slow envelope rule
+  reproduces those (35 of 41 hits at best), so a long noisy key (a snare with a long tail) may
+  duck once in the engine where Live ducks twice.
+- The ducker stores its key track's name and routes itself to a track of that name when loaded:
+  23 of the 36 recorded settings took the scratch set's own (silent) "Kick" or "Snare" track as
+  their key instead of the test key, so they recorded as unity. Their knob values are the same as
+  the 13 that were scored.
 - A device's saved state loads into Live as a preset file once its `Id` attribute is removed
   (`set_presets.py`). That is how the sets' own settings were recorded, how settings with no
   parameter are reached (`write_variants`), and the route for delivering devices with state.
@@ -71,9 +85,11 @@ The set's file path is still unconfirmed (an unsaved scratch set has none).
 
 Open, each needing Live on a scratch set:
 
-- Record a keyed ducker and a keyed Compressor (after sidechain routing exists in the engine),
-  and a dense level ramp for Glue Compressor and Multiband Dynamics (their curves cannot be read
-  from ten stepped tones).
+- Record a keyed Compressor (11 in the sets; needs a Remote Script command that sets the
+  Compressor's sidechain input, then a reinstall), and a dense level ramp for Glue Compressor and
+  Multiband Dynamics (their curves cannot be read from ten stepped tones).
+- The ducker at other Curve, Envelope Mode and Invert settings (none used in the sets), whether it
+  delays the audio by its 10 ms look-ahead (a steady tone cannot show it), and its re-trigger rule.
 - Not started: Glue Compressor, Multiband Dynamics, Auto Filter, Reverb, Echo, Amp, Roar, the two
   delays, Simpler. Recordings of each exist at the sets' settings (Roar: 50 settings, all active).
 - Unverified in the fitted devices: the Compressor's peak level for out-of-phase sides and its

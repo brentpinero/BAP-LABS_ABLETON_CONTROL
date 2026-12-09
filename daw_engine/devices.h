@@ -37,11 +37,18 @@ struct Dsp
 {
     virtual ~Dsp() = default;
     virtual void process (float* left, float* right, int n) = 0;
+    // With a key from another track (a device that takes none just processes).
+    virtual void processKeyed (float* left, float* right, const float*, const float*, int n)   { process (left, right, n); }
 };
+
+// Whether a device listens to a key from another track when it is given one.
+inline bool takesKey (const juce::String& kind)   { return kind == "compressor" || kind == "ducker"; }
 
 // How late a device's output is, in seconds (a compressor that looks ahead holds the audio back).
 inline double latencyOf (const juce::String& kind, const juce::var& params)
 {
+    if (kind == "ducker")
+        return 0.010;                                        // it fades out ahead of each hit of its key
     return kind == "compressor" ? juce::jlimit (0.0, 0.1, number (params, "lookahead_ms", 0.0) / 1000.0) : 0.0;
 }
 
@@ -318,12 +325,15 @@ struct Compressor : Dsp
 
     static double coefficient (double rate, double seconds)   { return seconds > 0.0 ? 1.0 - std::exp (-1.0 / (seconds * rate)) : 1.0; }
 
-    void process (float* left, float* right, int n) override
+    void process (float* left, float* right, int n) override   { processKeyed (left, right, left, right, n); }
+
+    // The level is read from the key (through the sidechain EQ); the gain lands on left and right.
+    void processKeyed (float* left, float* right, const float* keyLeft, const float* keyRight, int n) override
     {
         for (int i = 0; i < n; ++i)
         {
-            const double l = filtered ? filter.tick (left[i], 0) : (double) left[i];
-            const double r = filtered ? filter.tick (right[i], 1) : (double) right[i];
+            const double l = filtered ? filter.tick (keyLeft[i], 0) : (double) keyLeft[i];
+            const double r = filtered ? filter.tick (keyRight[i], 1) : (double) keyRight[i];
             double level;
             if (rms)
             {
@@ -455,8 +465,83 @@ struct Saturator : Dsp
 };
 
 //==============================================================================
+// A volume ducker triggered by a key, fitted to recordings of the GMaudio Ducker 1.6 (a Max for
+// Live device) in Live 12.4 (2026-12-08) at its Curve 0, envelope mode and polarity as loaded.
+// Each hit of the key, however loud (bursts from 0 to -30 dBFS and a single sample all act the
+// same), fades the track to silence over the 10 ms before the hit, holds it there for `hold_ms`,
+// and lets it back over `release_ms` along x - 0.05 sin(2 pi x). The gain is within 0.04 of
+// Live's through one hit. With no key routed Live's device passes audio.
+// What counts as a hit is not known and is modelled as a rise: the key's peak level (falling
+// with a 20 ms time constant) going above twice its own 100 ms average. That gives one hit per
+// kick, burst or click, as Live does. On a key that stays loud Live hits again and this does not:
+// Live re-triggers 140 to 170 ms into most bursts of noise, once 322 ms into a held 1 kHz tone,
+// and at the end of a held 60 Hz tone.
+struct Ducker : Dsp
+{
+    Ducker (double rate, const juce::var& p)
+        : look ((int) std::lround (latencyOf ("ducker", p) * rate)),
+          hold (juce::jmax (0.0, number (p, "hold_ms", 40.0)) * rate / 1000.0),
+          release (juce::jmax (1.0, number (p, "release_ms", 125.0)) * rate / 1000.0),
+          amount (juce::jlimit (0.0, 1.0, number (p, "amount", 1.0))),
+          decay (std::exp (-1.0 / (0.020 * rate))),
+          slow (1.0 - std::exp (-1.0 / (0.100 * rate)))
+    {
+        held[0].assign ((size_t) look + 1, 0.0f);
+        held[1].assign ((size_t) look + 1, 0.0f);
+    }
+
+    // The gain `since` samples after a hit was heard at the input; the output runs `look` behind.
+    double shape (double since) const
+    {
+        const double t = since - look;
+        if (t < 0.0)              return -t / look;
+        if (t < hold)             return 0.0;
+        if (t >= hold + release)  return 1.0;
+        const double x = (t - hold) / release;
+        return x - 0.05 * std::sin (2.0 * pi * x);
+    }
+
+    void process (float* left, float* right, int n) override   { processKeyed (left, right, nullptr, nullptr, n); }
+
+    void processKeyed (float* left, float* right, const float* keyLeft, const float* keyRight, int n) override
+    {
+        for (int i = 0; i < n; ++i)
+        {
+            const double key = keyLeft != nullptr ? juce::jmax (std::abs ((double) keyLeft[i]), std::abs ((double) keyRight[i])) : 0.0;
+            level = juce::jmax (key, level * decay);
+            average += slow * (level - average);
+            if (level < 1.2 * average)
+                armed = true;
+            else if (armed && level > 2.0 * average + 0.003)
+            {
+                armed = false;
+                before = since;                               // the hit before this one may still be letting go
+                since = 0.0;
+            }
+            const double gain = 1.0 - amount * (1.0 - juce::jmin (shape (since), shape (before)));
+            since = juce::jmin (since + 1.0, 1.0e12);
+            before = juce::jmin (before + 1.0, 1.0e12);
+
+            held[0][at] = left[i];
+            held[1][at] = right[i];
+            at = at == (size_t) look ? 0 : at + 1;             // the oldest sample: `look` samples back
+            left[i] = (float) (held[0][at] * gain);
+            right[i] = (float) (held[1][at] * gain);
+        }
+    }
+
+    const int look;
+    const double hold, release, amount, decay, slow;
+    double level = 0.0, average = 0.0, since = 1.0e12, before = 1.0e12;
+    bool armed = true;
+    std::vector<float> held[2];
+    size_t at = 0;
+};
+
+//==============================================================================
 inline std::unique_ptr<Dsp> make (const juce::String& kind, double rate, const juce::var& params)
 {
+    if (kind == "ducker")       return std::make_unique<Ducker> (rate, params);
     if (kind == "saturator")    return std::make_unique<Saturator> (rate, params);
     if (kind == "compressor")   return std::make_unique<Compressor> (rate, params);
     if (kind == "utility")      return std::make_unique<Utility> (rate, params);
@@ -500,6 +585,13 @@ public:
     juce::String getPluginType() override                                { return xmlTypeName; }
     juce::String getSelectableDescription() override                     { return getName(); }
     BusLayout getBusses() const override                                 { return BusLayout::singlePassThrough(); }
+    // A device with a key has two more inputs, which Tracktion fills from the key's track.
+    bool keyed() const                                                   { return getSidechainSourceID().isValid() && takesKey (state["kind"].toString()); }
+    void getChannelNames (juce::StringArray* ins, juce::StringArray* outs) override
+    {
+        if (ins != nullptr)   *ins = keyed() ? juce::StringArray { "L", "R", "Key L", "Key R" } : juce::StringArray { "L", "R" };
+        if (outs != nullptr)  *outs = { "L", "R" };
+    }
     double getLatencySeconds() override
     {
         return latencyOf (state["kind"].toString(), juce::JSON::parse (state["params"].toString()));
@@ -520,6 +612,9 @@ public:
         auto& buffer = *fc.destBuffer;
         const int n = fc.bufferNumSamples;
         float* left = buffer.getWritePointer (0, fc.bufferStartSample);
+        if (buffer.getNumChannels() > 3 && keyed())
+            return dsp->processKeyed (left, buffer.getWritePointer (1, fc.bufferStartSample), buffer.getReadPointer (2, fc.bufferStartSample),
+                                      buffer.getReadPointer (3, fc.bufferStartSample), n);
         if (buffer.getNumChannels() > 1)
             return dsp->process (left, buffer.getWritePointer (1, fc.bufferStartSample), n);
         if ((size_t) n > scratch.size())

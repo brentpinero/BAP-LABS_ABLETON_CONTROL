@@ -176,3 +176,35 @@ def test_an_unknown_compressor_model_fails_the_render(tmp_path):
 def test_an_unknown_band_type_fails_the_render(tmp_path):
     with pytest.raises(RuntimeError):
         match.through("eq", {"bands": [{"type": "tilt", "hz": 1000}]}, tmp_path)
+
+
+@needs_engine
+def test_a_ducker_fades_out_ahead_of_each_hit_of_its_key_holds_and_lets_go(tmp_path):
+    from scipy.signal import hilbert
+    rate, t = signals.RATE, np.arange(signals.RATE * 3) / signals.RATE
+    programme = 0.25 * np.sin(2 * np.pi * 1000 * t)
+    key = np.zeros_like(t)
+    key[rate:rate + rate // 200] = 0.5 * np.sin(2 * np.pi * 1000 * t[:rate // 200])               # a 5 ms burst at 1 s
+    tail = t[:int(0.3 * rate)]
+    key[2 * rate:2 * rate + len(tail)] = 0.5 * np.sin(2 * np.pi * 55 * tail) * np.exp(-tail / 0.06)   # a kick at 2 s, ringing for 0.3 s
+    for name, x in (("programme", programme), ("key", key)):
+        signals.write(tmp_path / f"{name}.wav", np.stack([x, x], axis=1))
+
+    def gain(params, keyed=True):
+        out = match.through("ducker", params, tmp_path, f"duck_{len(params)}_{keyed}", source=tmp_path / "programme.wav",
+                            key=tmp_path / "key.wav" if keyed else None)[:len(t), 0]
+        return np.abs(hilbert(out)) / np.abs(hilbert(programme))
+
+    def at(g, seconds):
+        return g[int(round(seconds * rate))]
+
+    g = gain({"hold_ms": 40.0, "release_ms": 125.0})
+    assert at(g, 0.985) == pytest.approx(1.0, abs=0.01)                    # untouched until 10 ms before the hit
+    assert at(g, 0.995) == pytest.approx(0.5, abs=0.05)                    # halfway down the fade
+    assert max(at(g, 1.002), at(g, 1.038)) < 0.01                          # silent through the hold
+    assert at(g, 1.040 + 0.0625) == pytest.approx(0.5, abs=0.02)           # halfway back
+    assert at(g, 1.170) == pytest.approx(1.0, abs=0.01)
+    assert at(g, 2.020) < 0.01 and np.min(g[int(2.17 * rate):int(2.9 * rate)]) > 0.99   # one hit for the kick: its ringing is not another
+    half = gain({"hold_ms": 40.0, "release_ms": 125.0, "amount": 0.5})
+    assert at(half, 1.020) == pytest.approx(0.5, abs=0.01)
+    assert np.max(np.abs(gain({"hold_ms": 40.0}, keyed=False)[rate // 10:-rate // 10] - 1.0)) < 1e-3   # no key: it passes the audio

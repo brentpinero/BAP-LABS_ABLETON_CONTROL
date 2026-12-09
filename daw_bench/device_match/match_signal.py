@@ -122,12 +122,59 @@ def build() -> np.ndarray:
     return out
 
 
-def write(path: str | Path) -> Path:
+def write(path: str | Path, audio: np.ndarray | None = None) -> Path:
     import soundfile as sf
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
-    sf.write(str(path), build(), RATE, subtype="PCM_24")
+    sf.write(str(path), build() if audio is None else audio, RATE, subtype="PCM_24")
     return path
+
+
+# ---- for devices that act on a key from another track (a ducker, keyed compression) ----------
+KEY_SECTIONS = {"kicks": (1.0, 7.0), "levels": (7.5, 10.5), "lengths": (11.0, 16.0), "long": (16.5, 20.5),
+                "noise": (21.0, 25.0), "low": (25.5, 29.5), "clicks": (30.0, 32.0)}
+KEY_LEVELS_DB = (0.0, -6.0, -12.0, -18.0, -24.0, -30.0)      # 100 ms bursts, one every 0.5 s
+KEY_LENGTHS_MS = (1.0, 5.0, 20.0, 100.0, 500.0)              # bursts at -6 dBFS, one a second
+STEADY_DB = -12.0
+
+
+def steady() -> np.ndarray:
+    """The programme a key acts on: a 1 kHz tone at one level, so the gain can be read off it."""
+    t = np.arange(int(SECONDS * RATE)) / RATE
+    x = 10 ** (STEADY_DB / 20) * np.sin(2 * np.pi * 1000.0 * t)
+    x[:int(0.25 * RATE)] = 0.0
+    x[int((SECONDS - 0.25) * RATE):] = 0.0
+    return np.stack([x, x], axis=1)
+
+
+def key() -> np.ndarray:
+    """The key: kick-like hits, bursts at stepped levels and lengths, one long burst (hold and
+    release), gated noise, a low tone (how much the follower ripples) and single-sample clicks."""
+    out = np.zeros(int(SECONDS * RATE))
+    rng = np.random.default_rng(11)
+
+    def put(at: float, x: np.ndarray) -> None:
+        out[int(at * RATE):int(at * RATE) + len(x)] += x
+
+    def burst(seconds: float, level_db: float, hz: float = 1000.0) -> np.ndarray:
+        t = np.arange(max(1, int(round(seconds * RATE)))) / RATE
+        return 10 ** (level_db / 20) * np.sin(2 * np.pi * hz * t)
+
+    t = np.arange(int(0.3 * RATE)) / RATE
+    kick = 0.5 * np.sin(2 * np.pi * (55.0 * t + 40.0 * 0.03 * (1 - np.exp(-t / 0.03)))) * np.exp(-t / 0.06)
+    for n in range(12):
+        put(KEY_SECTIONS["kicks"][0] + 0.5 * n, kick)
+    for n, level in enumerate(KEY_LEVELS_DB):
+        put(KEY_SECTIONS["levels"][0] + 0.5 * n, burst(0.1, level))
+    for n, ms in enumerate(KEY_LENGTHS_MS):
+        put(KEY_SECTIONS["lengths"][0] + 1.0 * n, burst(ms / 1000.0, -6.0))
+    put(KEY_SECTIONS["long"][0], burst(2.0, -6.0))
+    for n in range(8):
+        put(KEY_SECTIONS["noise"][0] + 0.5 * n, pink(0.25, rng))
+    put(KEY_SECTIONS["low"][0], burst(2.0, -6.0, 60.0))
+    for n in range(2):
+        put(KEY_SECTIONS["clicks"][0] + n, np.array([0.9]))
+    return np.stack([out, out], axis=1)
 
 
 def cut(audio: np.ndarray, name: str, rate: int = RATE) -> np.ndarray:

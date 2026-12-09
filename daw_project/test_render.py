@@ -370,3 +370,65 @@ def test_a_plugin_parameter_changes_where_its_automation_says(tmp_path):
     assert 0 <= begins - step <= 64                        # within one 64-sample step of the automation
     assert still_moving[-1] - step < 256                   # and it is the static Mix=1 render soon after
     assert np.abs(wet - dry).max() > 0.01                  # (the two do differ)
+
+
+# ---- a device keyed from another track ---------------------------------------------------
+COMP = {"threshold_db": -20.0, "ratio": 4.0, "attack_ms": 5.0, "release_ms": 80.0, "knee_db": 6.0}
+
+
+def keyed_song(directory: Path):
+    """A steady 1 kHz programme and a key of two 100 Hz bursts, as files; returns both signals."""
+    t = np.arange(48000 * 3) / 48000
+    programme = 0.1 * np.sin(2 * np.pi * 1000 * t)
+    key = 0.5 * np.sin(2 * np.pi * 100 * t) * (((t >= 0.5) & (t < 1.0)) | ((t >= 1.5) & (t < 2.0)))
+    for name, x in (("programme", programme), ("key", key)):
+        sf.write(directory / f"{name}.wav", np.stack([x, x], axis=1), 48000, subtype="FLOAT")
+    return programme, key
+
+
+def test_a_key_is_compiled_as_the_key_tracks_place_and_dropped_from_a_stem(tmp_path):
+    p = Project.new()
+    with p.transaction("test", "keyed"):
+        key = p.add("track", id="k", name="Key", order=5.0)
+        pad = p.add("track", id="p", name="Pad", order=1.0)
+        p.add("device", id="c", track=pad, plugin={"format": "native", "kind": "compressor"}, params=COMP, sidechain=key)
+    job = rd.compile_job(p, tmp_path)
+    assert job["project_tracks"][0]["chain"] == [{"native": "compressor", "params": COMP, "sidechain": 1}]
+    assert rd.compile_job(p, tmp_path, solo="p", seconds=1.0)["project_tracks"][0]["chain"] == []      # no key in a stem: left out
+    for bad in ({"sidechain": "p"}, {"sidechain": "nope"}, {"plugin": {"format": "native", "kind": "eq"}}):
+        with pytest.raises(ProjectError):
+            with p.transaction("test", "bad"):
+                p.set("c", **bad)
+    with pytest.raises(ProjectError, match="takes a key"):
+        with p.transaction("test", "group key"):
+            p.set("c", sidechain=p.add("track", name="G", type="group"))
+
+
+@needs_engine
+def test_a_keyed_compressor_follows_the_other_tracks_level(tmp_path):
+    programme, key = keyed_song(tmp_path)
+
+    def song(p, keyed=True, with_programme=True, own=False):
+        p.set("project", pan_law="0+3")                      # faders at unity, so the key is tapped at file level
+        k = p.add("track", id="k", name="Key")
+        p.add("clip", track=k, start=0, length=6, type="audio", file="key.wav")
+        if own:                                              # the same compressor on the key itself, reading its own level
+            p.add("device", track=k, plugin={"format": "native", "kind": "compressor"}, params=COMP)
+        if with_programme:
+            pad = p.add("track", id="p", name="Pad")
+            p.add("clip", track=pad, start=0, length=6, type="audio", file="programme.wav")
+            p.add("device", track=pad, plugin={"format": "native", "kind": "compressor"}, params=COMP, **({"sidechain": k} if keyed else {}))
+
+    n = len(programme)
+    key_alone = rendered(tmp_path, "key_alone", lambda p: song(p, with_programme=False))[:n, 0]
+    assert null_dbfs(key_alone, key) < -120
+    ducked = rendered(tmp_path, "keyed", song)[:n, 0] - key_alone                    # the programme, as the key moved it
+    own = rendered(tmp_path, "own", lambda p: song(p, with_programme=False, own=True))[:n, 0]
+    loud = (np.abs(key) > 0.1) & (np.abs(programme) > 0.02)
+    gain, expected = ducked[loud] / programme[loud], own[loud] / key[loud]
+    assert np.max(np.abs(20 * np.log10(gain / expected))) < 0.01                      # the same gain, sample for sample
+    assert -11.0 < 20 * np.log10(np.median(gain)) < -8.0                              # about 3/4 of the 14 dB over the threshold
+    at_rest = slice(int(2.8 * 48000), int(2.9 * 48000))                               # 0.8 s after a burst: released
+    assert null_dbfs(ducked[at_rest], programme[at_rest]) < -80
+    unkeyed = rendered(tmp_path, "unkeyed", lambda p: song(p, keyed=False))[:n, 0] - key_alone
+    assert null_dbfs(unkeyed[at_rest], programme[at_rest]) > -60                      # on its own level it sits in the knee

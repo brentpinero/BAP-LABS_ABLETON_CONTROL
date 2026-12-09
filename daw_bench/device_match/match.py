@@ -35,7 +35,7 @@ sys.path.insert(0, str(HERE.parent.parent / "daw_project"))
 
 import render as rd  # noqa: E402
 import match_signal as signals  # noqa: E402
-from als_import import CHANNEL_MODES, EQ_TYPES, stand_in  # noqa: E402
+from als_import import CHANNEL_MODES, EQ_TYPES, ducker_params, stand_in  # noqa: E402
 from project import Project  # noqa: E402
 
 RESPONSE_HZ = np.geomspace(25.0, 18000.0, 96)
@@ -43,10 +43,12 @@ BEATS = signals.SECONDS * 2                      # at 120 BPM
 
 
 def through(kind: str | None, params: dict | None, workdir: str | Path, name: str = "out", chain=None,
-            source: str | Path | None = None) -> np.ndarray:
+            source: str | Path | None = None, key: str | Path | None = None) -> np.ndarray:
     """The test signal rendered through one built-in device (`kind` None: no device), or through
     `chain`, a list of device `plugin`/`params` fields. Unity gain apart from the devices.
-    `source`: another recording to play instead of the signal, at its own sample rate."""
+    `source`: another recording to play instead of the signal, at its own sample rate.
+    `key`: a recording on a second track that every device takes as its key; it is taken back out
+    of the result, so what returns is the first track alone, as the key moved it."""
     workdir = Path(workdir)
     workdir.mkdir(parents=True, exist_ok=True)
     rate, seconds, file = signals.RATE, signals.SECONDS, "signal.wav"
@@ -63,12 +65,22 @@ def through(kind: str | None, params: dict | None, workdir: str | Path, name: st
         p.add("clip", track=track, start=0, length=seconds * 2, type="audio", file=file)
         devices = chain if chain is not None else ([] if kind is None else
                                                     [{"plugin": {"format": "native", "kind": kind}, "params": params or {}}])
+        keyed = {}
+        if key is not None:
+            shutil.copy(key, workdir / f"key_{Path(key).parent.name}_{Path(key).name}")
+            keyed = {"sidechain": p.add("track", name="key")}
+            p.add("clip", track=keyed["sidechain"], start=0, length=seconds * 2, type="audio", file=f"key_{Path(key).parent.name}_{Path(key).name}")
         for device in devices:
-            p.add("device", track=track, **device)
+            p.add("device", track=track, **device, **keyed)
     r = rd.render_project(p, workdir, workdir / f"{name}.wav", seconds=seconds)
     if not r["ok"]:
         raise RuntimeError(r["error"])
-    return sf.read(r["output"], dtype="float64")[0]
+    out = sf.read(r["output"], dtype="float64")[0]
+    if key is not None:
+        alone = sf.read(key, dtype="float64")[0]
+        n = min(len(out), len(alone))
+        out[:n] -= alone[:n]                                   # the key track plays at unity
+    return out
 
 
 def null_dbfs(a: np.ndarray, b: np.ndarray) -> float:
@@ -183,12 +195,16 @@ def against_live(recorded: str, take: int, workdir: str | Path) -> dict:
     `recorded` is the capture's name in capture_refs.DEVICES ("EQ Eight", "EQ Eight bands", ...)."""
     folder = REFS / recorded.lower().replace(" ", "_")
     meta = json.loads((folder / f"{take:03d}.json").read_text())
+    key = folder / f"key_{take // PER_PASS:02d}.wav"
+    key = key if key.exists() else None
     if meta.get("preset"):                                   # a setting from a saved set: through the importer, as a set would be
         import gzip
         import xml.etree.ElementTree as ET
         device = ET.fromstring(gzip.open(REFS / "set_presets" / f"{meta['class_name']} {meta['preset']['signature']}.adv").read())[0]
         stood = stand_in(device, meta["device"])
         kind, params = (stood["kind"], stood["params"]) if stood else (None, None)
+        if key is not None:                                  # recorded with our key routed in, whatever the set had routed
+            kind, params = "ducker", ducker_params(device)
     else:
         kind, convert = FROM_LIVE[meta["device"]]
         params = convert(meta["params"])
@@ -196,7 +212,12 @@ def against_live(recorded: str, take: int, workdir: str | Path) -> dict:
         return {"take": take, "set": {k: meta["params"][k][1] for k in meta["set"]}, "preset": meta.get("preset"), "left_db": None,
                 "low_db": None, "peak_dbfs": None}
     live, rate = sf.read(folder / f"{take:03d}.wav", dtype="float64")
-    clone = through(kind, params, workdir, f"{kind}_{take:03d}", source=folder / f"dry_{take // PER_PASS:02d}.wav")
+    dry = folder / f"dry_{take // PER_PASS:02d}.wav"
+    if key is not None and null_dbfs(live, sf.read(dry, dtype="float64")[0][:len(live)]) < -100.0:
+        # the device stores its key track's name and re-routed itself to the scratch set's own track of that name, which is silent
+        return {"take": take, "set": {}, "preset": meta.get("preset"), "left_db": None, "low_db": None, "peak_dbfs": None,
+                "why": "not keyed in the recording (it took a silent track of the stored name as its key)"}
+    clone = through(kind, params, workdir, f"{kind}_{take:03d}", source=dry, key=key)
     clone = np.clip(clone, -FULL_SCALE, FULL_SCALE)          # Live recorded to 24-bit files, which stop at full scale
     n, skip = min(len(live), len(clone)), rate // 2
     left = live[skip:n] - clone[skip:n]
@@ -208,7 +229,7 @@ def against_live(recorded: str, take: int, workdir: str | Path) -> dict:
 
 
 SCORED = ("Utility", "Utility bass mono", "EQ Eight", "EQ Eight bands", "Compressor", "Utility in sets", "EQ Eight in sets",
-          "Compressor in sets", "Saturator", "Saturator in sets", "Saturator curves")
+          "Compressor in sets", "Saturator", "Saturator in sets", "Saturator curves", "Ducker keyed")
 LOW = 4000.0                                                 # Hz; below it Live's oversampled devices add no delay
 
 
@@ -239,7 +260,7 @@ def main(argv: list) -> int:
                   + (f"; they cover {covered} of the {sum(uses)} devices in the saved sets" if sum(uses) else ""), "",
                   "| Take | Changed from the device as loaded | Left over (dB) | Below 4 kHz (dB) | Peak (dBFS) |", "|---|---|---|---|---|"]
         lines += [f"| {r['take']:03d} | {label(r)} | "
-                  + ("no stand-in yet | | |" if r["left_db"] is None else f"{r['left_db']:.1f} | {r['low_db']:.1f} | {r['peak_dbfs']:.1f} |")
+                  + (f"{r.get('why', 'no stand-in yet')} | | |" if r["left_db"] is None else f"{r['left_db']:.1f} | {r['low_db']:.1f} | {r['peak_dbfs']:.1f} |")
                   for r in rows] + [""]
     (HERE / "RESULTS.md").write_text("\n".join(lines))
     print("\n".join(lines))

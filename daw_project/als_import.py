@@ -27,6 +27,7 @@ from __future__ import annotations
 import gzip
 import json
 import math
+import re
 import sys
 import xml.etree.ElementTree as ET
 from pathlib import Path
@@ -124,13 +125,12 @@ def stand_in(device: ET.Element, name: str) -> Optional[dict]:
     Not covered: Utility's mid/side balance and legacy gain, EQ Eight's left/right and mid/side modes
     and its Live 8 shelf scaling, and a Compressor that is keyed from another track, uses the
     "Lin" envelope, auto release or the Expand model, or is a legacy one set to act, and a Saturator
-    with any Colour amount set, a volume ducker that has a key routed, or one of the Bass Shaper and Waveshaper types. EQ Eight's oversampling
+    with any Colour amount set, a volume ducker keyed from anything but one track's output, or one of the Bass Shaper and Waveshaper types. EQ Eight's oversampling
     ("Precision") is not copied: such an EQ plays, a little off in the top octave."""
     if any(name.lower() == a or name.lower().startswith(a + " ") for a in ANALYSERS):     # the name, or "<name> 5.3.amxd"
         return {"kind": "passthrough", "params": {}}
-    if any(k in name.lower() for k in KEYED_ONLY) and all(
-            t.get("Value", "").endswith("/None") for r in device.iter("MxDInRoutable") for t in r.iter("Target")):
-        return {"kind": "passthrough", "params": {}}       # measured in Live 12.4: with no key routed it passes the audio
+    if any(k in name.lower() for k in KEYED_ONLY):
+        return _ducker(device)
     if device.tag == "StereoGain" and _v(device, "MidSideBalanceOn", "false") == "false" and _v(device, "LegacyMode", "false") == "false":
         return {"kind": "utility", "params": {
             "channel_mode": CHANNEL_MODES[int(_f(device, "ChannelMode/Manual", 1))],
@@ -170,6 +170,32 @@ SATURATOR_CURVES = ("analog_clip", "soft_sine", None, "medium_curve", "hard_curv
 
 
 SIDECHAIN_EQ = ("lowshelf", "bell", "highshelf", "lowpass", "peak", "highpass")       # Live's order
+
+
+def _ducker(device: ET.Element) -> Optional[dict]:
+    """A GMaudio Ducker. Measured in Live 12.4: with no key routed it passes the audio. With one,
+    {"kind": "ducker", "params", "sidechain": the key's track}, for the key taken at a track's
+    output and the device's curve, envelope mode and polarity as loaded (the only ones recorded)."""
+    targets = [t.get("Value", "") for r in device.iter("MxDInRoutable") for t in r.iter("Target")]
+    routed = [t for t in targets if not t.endswith("/None")]
+    if not routed:
+        return {"kind": "passthrough", "params": {}}
+    where = re.fullmatch(r"AudioIn/Track\.(\d+)/TrackOut", routed[0])
+    params = ducker_params(device)
+    if len(routed) != 1 or where is None or params is None:
+        return None
+    return {"kind": "ducker", "sidechain": f"t{where.group(1)}", "params": params}
+
+
+def ducker_params(device: ET.Element) -> Optional[dict]:
+    """The ducker stand-in's settings from a GMaudio Ducker's knobs; None for a curve, envelope mode
+    or polarity that was not recorded. The knobs are stored as positions: Hold runs 1 to 1000 ms
+    along a cube and Release 10 to 1000 ms along a square (both checked against Live's display)."""
+    knobs = {_v(p, "ShortName", ""): _f(p, "Timeable/Manual", 0.0) for p in device.iter() if p.tag.startswith("MxD") and p.tag.endswith("Parameter")}
+    if not {"Amount", "Hold", "Release"} <= set(knobs) or any(knobs.get(k, 0.0) != 0.0 for k in ("Curve", "Envelope Mode", "Invert")):
+        return None
+    return {"amount": knobs["Amount"] / 100.0, "hold_ms": round(1.0 + 999.0 * ((knobs["Hold"] - 1.0) / 999.0) ** 3, 3),
+            "release_ms": round(10.0 + 990.0 * ((knobs["Release"] - 10.0) / 990.0) ** 2, 3)}
 
 
 def _compressor(device: ET.Element) -> Optional[dict]:
@@ -251,6 +277,12 @@ class _Import:
             self.report["automation_envelopes"] += 1
 
     # ---- devices --------------------------------------------------------------------------
+    def keyable(self) -> set:
+        """The tracks a device can take its key from: every track of the set but the groups."""
+        if not hasattr(self, "_keyable"):
+            self._keyable = {f"t{t.get('Id')}" for name in ("Tracks", "ReturnTracks") for t in self.live.findall(f"{name}/*") if t.tag != "GroupTrack"}
+        return self._keyable
+
     def devices(self, owner: str, chain: Optional[ET.Element], prefix: str) -> None:
         """The devices of a Live device chain onto `owner`, flattening racks that hold one chain."""
         order = 0
@@ -263,6 +295,9 @@ class _Import:
                     walk(branches[0].find("DeviceChain/*/Devices"))
                     continue
                 fields = self.plugin(device)
+                if "sidechain" in fields and (fields["sidechain"] == owner or fields["sidechain"] not in self.keyable()):
+                    # keyed from a group, a track that is gone, or itself: the engine cannot tap those
+                    fields = {"plugin": {"format": "live", "name": fields["plugin"]["was"]}, "enabled": False, "was_enabled": fields["enabled"]}
                 kind = "plugin" if "bundle" in fields["plugin"] else "native" if fields["plugin"]["format"] == "native" else "placeholder"
                 self.report["devices"][kind] += 1
                 if kind == "placeholder":
@@ -304,7 +339,7 @@ class _Import:
             what = {"format": "live", "name": device.tag}  # Live's own device, or a rack of parallel chains
         if found := stand_in(device, _device_file(device) if device.tag.startswith("MxDevice") else what["name"]):
             return {"plugin": {"format": "native", "kind": found["kind"], "was": what["name"]},
-                    "params": found["params"], "enabled": on}
+                    "params": found["params"], "enabled": on, **({"sidechain": found["sidechain"]} if "sidechain" in found else {})}
         return {"plugin": what, "enabled": False, "was_enabled": on}
 
     # ---- clips ----------------------------------------------------------------------------

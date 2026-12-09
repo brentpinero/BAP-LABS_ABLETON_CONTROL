@@ -650,9 +650,10 @@ static bool addBridgedChain (te::Edit& edit, te::PluginList& list, const juce::v
 
 // Adds a device chain at `index` of a plugin list. A slot {"native": kind, "params"} is one of
 // the engine's own devices (devices.h) and becomes a plugin of its own; every run of hosted
-// plugins between them becomes one bridged plugin.
+// plugins between them becomes one bridged plugin. A native slot's "sidechain" is the index (in
+// `tracks`) of the audio track whose output keys it: Tracktion taps that track after its fader.
 static bool addChain (te::Edit& edit, te::PluginList& list, const juce::var& slots, int index,
-                      const juce::String& where, bool realtime)
+                      const juce::String& where, bool realtime, const juce::Array<te::Track*>& tracks = {})
 {
     auto* chain = slots.getArray();
     if (chain == nullptr)
@@ -686,6 +687,16 @@ static bool addChain (te::Edit& edit, te::PluginList& list, const juce::var& slo
         plugin->state.setProperty ("params", juce::JSON::toString (slot["params"], true), nullptr);
         list.insertPlugin (plugin, index, nullptr);
         index += index >= 0 ? 1 : 0;
+        if (slot.hasProperty ("sidechain"))
+        {
+            const int from = slot["sidechain"];
+            auto* source = dynamic_cast<te::AudioTrack*> (tracks[from]);        // nullptr out of range: juce::Array returns a default
+            if (source == nullptr || ! native::takesKey (kind))
+                return std::cerr << where << ": " << kind << " cannot be keyed from track " << from
+                                 << " (the key must be an audio or return track, and the device one that takes a key)\n", false;
+            plugin->setSidechainSourceID (source->itemID);
+            plugin->guessSidechainRouting();                // inputs 3 and 4 from the key's track
+        }
     }
     return flush();
 }
@@ -706,7 +717,7 @@ static void addAutomation (te::Edit& edit, te::AutomatableParameter& parameter, 
 //     "volume_db", "makeup_db"?, "pan", "mute", "prefader"?, "automation"?: {"volume_db", "pan": [[beat, value]]},
 //     "sends": [{"to": index of a return, "level_db", "automation"?: [[beat, dB]]}],
 //     "chain": [{"bundle", "class_name"?, "preset"?, "params"?, "automation"?: {title or "#id": [[beat, 0..1]]}}
-//               | {"native": kind, "params": {name: value in real units}}],
+//               | {"native": kind, "params": {name: value in real units}, "sidechain"?: index of the track that keys it}],
 //     "clips": [{"type": "midi", "start", "length", "notes": [[pitch, start, length, velocity]]}
 //               | {"type": "audio", "start", "length", "offset", "file", "gain_db"?, "source_bpm"?, "pitch"?}]}]
 // plus `masterChain`, the devices on the master. Times are beats; note starts are relative to
@@ -798,7 +809,7 @@ static bool buildProjectTracks (te::Edit& edit, const juce::Array<juce::var>& sp
             plugins.insertPlugin (in, first++, nullptr);
             dynamic_cast<te::AuxReturnPlugin&> (*in).busNumber = i;
         }
-        if (! addChain (edit, plugins, t["chain"], first, "track " + juce::String (i), realtime))
+        if (! addChain (edit, plugins, t["chain"], first, "track " + juce::String (i), realtime, made))
             return false;
         if (auto* sends = t["sends"].getArray())
             for (auto& s : *sends)
@@ -826,6 +837,6 @@ static bool buildProjectTracks (te::Edit& edit, const juce::Array<juce::var>& sp
         addAutomation (edit, *volPan->panParam, t["automation"]["pan"], [] (double pan) { return pan; });
         made[i]->setMute ((bool) t.getProperty ("mute", false));
     }
-    return addChain (edit, edit.getMasterPluginList(), masterChain, 0, "master", realtime);
+    return addChain (edit, edit.getMasterPluginList(), masterChain, 0, "master", realtime, made);
 }
 

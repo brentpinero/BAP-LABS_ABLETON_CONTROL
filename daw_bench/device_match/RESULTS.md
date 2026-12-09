@@ -58,6 +58,47 @@ Made by `python daw_bench/device_match/match.py`; the recordings themselves are 
 | 017 | a setting used 1 times in the saved sets (9928f403) | no stand-in yet | | |
 | 018 | a setting used 1 times in the saved sets (c989f48c) | no stand-in yet | | |
 
+## Ducker keyed: 13 of 36 takes scored, worst -14.5 dB, median -14.5 dB; they cover 118 of the 210 devices in the saved sets
+
+| Take | Changed from the device as loaded | Left over (dB) | Below 4 kHz (dB) | Peak (dBFS) |
+|---|---|---|---|---|
+| 000 | a setting used 20 times in the saved sets (e8b13de2) | -14.5 | -14.5 | -12.0 |
+| 001 | a setting used 16 times in the saved sets (0d813519) | -14.5 | -14.5 | -12.0 |
+| 002 | a setting used 12 times in the saved sets (cb90cf7f) | -14.5 | -14.5 | -12.0 |
+| 003 | a setting used 10 times in the saved sets (c775363c) | -14.5 | -14.5 | -12.0 |
+| 004 | a setting used 10 times in the saved sets (c5c18bf0) | not keyed in the recording (it took a silent track of the stored name as its key) | | |
+| 005 | a setting used 10 times in the saved sets (0569700b) | -14.5 | -14.5 | -12.0 |
+| 006 | a setting used 8 times in the saved sets (4f285b4c) | -14.5 | -14.5 | -12.0 |
+| 007 | a setting used 8 times in the saved sets (2e5df1c0) | not keyed in the recording (it took a silent track of the stored name as its key) | | |
+| 008 | a setting used 8 times in the saved sets (ffad7342) | not keyed in the recording (it took a silent track of the stored name as its key) | | |
+| 009 | a setting used 8 times in the saved sets (8cfa4486) | -14.5 | -14.5 | -12.0 |
+| 010 | a setting used 8 times in the saved sets (3a607da7) | -14.5 | -14.5 | -12.0 |
+| 011 | a setting used 8 times in the saved sets (bd9d5080) | not keyed in the recording (it took a silent track of the stored name as its key) | | |
+| 012 | a setting used 7 times in the saved sets (fd865676) | not keyed in the recording (it took a silent track of the stored name as its key) | | |
+| 013 | a setting used 7 times in the saved sets (d5356de9) | not keyed in the recording (it took a silent track of the stored name as its key) | | |
+| 014 | a setting used 6 times in the saved sets (8ee22162) | -14.5 | -14.5 | -12.0 |
+| 015 | a setting used 6 times in the saved sets (01890487) | -14.5 | -14.5 | -12.0 |
+| 016 | a setting used 6 times in the saved sets (1ca9d758) | -14.5 | -14.5 | -12.0 |
+| 017 | a setting used 6 times in the saved sets (e6823061) | not keyed in the recording (it took a silent track of the stored name as its key) | | |
+| 018 | a setting used 6 times in the saved sets (c714912d) | not keyed in the recording (it took a silent track of the stored name as its key) | | |
+| 019 | a setting used 6 times in the saved sets (c2d0b8bc) | -14.5 | -14.5 | -12.0 |
+| 020 | a setting used 5 times in the saved sets (9510bf4f) | not keyed in the recording (it took a silent track of the stored name as its key) | | |
+| 021 | a setting used 5 times in the saved sets (9b52782b) | not keyed in the recording (it took a silent track of the stored name as its key) | | |
+| 022 | a setting used 4 times in the saved sets (73abdbb6) | not keyed in the recording (it took a silent track of the stored name as its key) | | |
+| 023 | a setting used 3 times in the saved sets (909c3d8d) | not keyed in the recording (it took a silent track of the stored name as its key) | | |
+| 024 | a setting used 3 times in the saved sets (1cd77730) | not keyed in the recording (it took a silent track of the stored name as its key) | | |
+| 025 | a setting used 2 times in the saved sets (c1aa4eb8) | not keyed in the recording (it took a silent track of the stored name as its key) | | |
+| 026 | a setting used 2 times in the saved sets (62a60530) | -14.5 | -14.5 | -12.0 |
+| 027 | a setting used 2 times in the saved sets (9e7a2157) | not keyed in the recording (it took a silent track of the stored name as its key) | | |
+| 028 | a setting used 1 times in the saved sets (652bade4) | not keyed in the recording (it took a silent track of the stored name as its key) | | |
+| 029 | a setting used 1 times in the saved sets (a600e2fe) | not keyed in the recording (it took a silent track of the stored name as its key) | | |
+| 030 | a setting used 1 times in the saved sets (94dffc0d) | not keyed in the recording (it took a silent track of the stored name as its key) | | |
+| 031 | a setting used 1 times in the saved sets (23c610a8) | not keyed in the recording (it took a silent track of the stored name as its key) | | |
+| 032 | a setting used 1 times in the saved sets (54951888) | not keyed in the recording (it took a silent track of the stored name as its key) | | |
+| 033 | a setting used 1 times in the saved sets (94b7cf20) | not keyed in the recording (it took a silent track of the stored name as its key) | | |
+| 034 | a setting used 1 times in the saved sets (b1a344a5) | not keyed in the recording (it took a silent track of the stored name as its key) | | |
+| 035 | a setting used 1 times in the saved sets (5fe94b81) | not keyed in the recording (it took a silent track of the stored name as its key) | | |
+
 ## EQ Eight: 28 of 28 takes scored, worst -112.2 dB, median -130.0 dB
 
 | Take | Changed from the device as loaded | Left over (dB) | Below 4 kHz (dB) | Peak (dBFS) |

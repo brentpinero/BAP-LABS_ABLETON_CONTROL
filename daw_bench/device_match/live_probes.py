@@ -93,9 +93,14 @@ def _probe(client) -> dict:
                                                      "notes": [{"pitch": 60, "start": 0.0, "length": 1.0}]}]}}]})
     made = client.send("get_user_state")["track_count"] - count
     try:
-        after_undo = client.send("undo")["track_count"]
-        out["undo_step"] = {"available": batch["undo_step"], "tracks_made": made,
-                            "one_undo_removed": count + made - after_undo, "single_step": after_undo == count}
+        time.sleep(1.0)                                      # Live applies the batch's tidy-up on later ticks
+        steps, left = 0, made
+        while left > 0 and steps < 8:                        # measured on 12.4: tracks, clips, notes and names share
+            client.send("undo")                              # the step; a mute or a fader move is a step of its own
+            time.sleep(0.4)
+            steps, left = steps + 1, client.send("get_user_state")["track_count"] - count
+        out["undo_step"] = {"available": batch["undo_step"], "tracks_made": made, "undos_needed": steps,
+                            "single_step": steps == 1 and left == 0}
     except Exception as e:
         out["undo_step"] = {"available": batch["undo_step"], "tracks_made": made, "error": str(e)}
 
@@ -128,7 +133,7 @@ def table(out: dict) -> str:
                  ("Duplicate of a track in a group stays in it", "yes" if g["duplicate_joins"] else "NO")]
     u = out["undo_step"]
     rows.append(("One undo step for a batch", "error: " + u["error"] if "error" in u else
-                 ("yes" if u["single_step"] else f"NO: one undo removed {u['one_undo_removed']} of {u['tracks_made']} tracks")
+                 ("yes" if u["single_step"] else f"NO: {u['undos_needed']} undos took back a batch that made {u['tracks_made']} tracks and set a mute and a level")
                  + ("" if u["available"] else " (no undo-step call in this Live)")))
     s = out["snapshot_ms"]
     rows.append(("Whole-set read", f"{s['median']} ms median, {s['worst']} ms worst ({s['tracks']} tracks)"))

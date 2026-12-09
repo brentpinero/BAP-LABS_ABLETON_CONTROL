@@ -120,6 +120,11 @@ DEVICES.update({
         {**_COLOUR, "BaseDrive": 9, "ColorFrequency": 4000}, {**_COLOUR, "BaseDrive": 9, "ColorDepth": 12},
         {**_COLOUR, "BaseDrive": 9, "ColorDepth": 12, "Oversampling": True}]},
 })
+# Measured: the Colour stage is invisible while the curve is a straight line (it lifts before the
+# curve and takes the same lift out after). So its shape is read through Soft Sine, where the
+# sweep's level at each frequency says how hard the curve was driven there.
+DEVICES["Saturator colour shape"] = {"device": "Saturator", "presets": "Saturator", "variants": [
+    {**v, "Type": 1, "PreDrive": drive} for drive in (-12, 3) for v in DEVICES["Saturator colour"]["variants"][:12]]}
 
 
 class NotScratch(Exception):

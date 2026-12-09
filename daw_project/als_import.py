@@ -102,6 +102,7 @@ def _hex(element: Optional[ET.Element]) -> bytes:
 EQ_TYPES = ("lowcut48", "lowcut12", "lowshelf", "bell", "notch", "highshelf", "highcut12", "highcut48")
 CHANNEL_MODES = ("left", "stereo", "right", "swap")
 ANALYSERS = ("swiss army meter", "span", "spectrumanalyzer", "tuner")    # they measure; the audio passes untouched
+KEYED_ONLY = ("gmaudio-ducker", "gmaudio ducker")      # Max for Live devices that only act on a key signal from another track
 
 
 def _on(element: ET.Element, path: str) -> bool:
@@ -123,9 +124,13 @@ def stand_in(device: ET.Element, name: str) -> Optional[dict]:
     Not covered: Utility's mid/side balance and legacy gain, EQ Eight's left/right and mid/side modes
     and its Live 8 shelf scaling, and a Compressor that is keyed from another track, uses the
     "Lin" envelope, auto release or the Expand model, or is a legacy one set to act, and a Saturator
-    with any Colour amount set or one of the Hard Curve, Bass Shaper and Waveshaper types."""
+    with any Colour amount set, a volume ducker that has a key routed, or one of the Bass Shaper and Waveshaper types. EQ Eight's oversampling
+    ("Precision") is not copied: such an EQ plays, a little off in the top octave."""
     if any(name.lower() == a or name.lower().startswith(a + " ") for a in ANALYSERS):     # the name, or "<name> 5.3.amxd"
         return {"kind": "passthrough", "params": {}}
+    if any(k in name.lower() for k in KEYED_ONLY) and all(
+            t.get("Value", "").endswith("/None") for r in device.iter("MxDInRoutable") for t in r.iter("Target")):
+        return {"kind": "passthrough", "params": {}}       # measured in Live 12.4: with no key routed it passes the audio
     if device.tag == "StereoGain" and _v(device, "MidSideBalanceOn", "false") == "false" and _v(device, "LegacyMode", "false") == "false":
         return {"kind": "utility", "params": {
             "channel_mode": CHANNEL_MODES[int(_f(device, "ChannelMode/Manual", 1))],
@@ -143,7 +148,7 @@ def stand_in(device: ET.Element, name: str) -> Optional[dict]:
                               "gain_db": _f(band, "Gain/Manual", 0.0), "q": _f(band, "Q/Manual", 0.7071)})
         return {"kind": "eq", "params": {"output_gain_db": _f(device, "GlobalGain/Manual", 0.0),
                                          "scale": _f(device, "Scale/Manual", 1.0), "bands": bands,
-                                         "adaptive_q": _v(device, "AdaptiveQ", "false") == "true",
+                                         "adaptive_q": _on(device, "AdaptiveQ"),
                                          "adaptive_q_factor": _f(device, "AdaptiveQFactor", 1.12),
                                          "adaptive_q_shelves": _v(device, "AdaptiveQAffectsShelves", "false") == "true"}}
     if device.tag == "Compressor2":
@@ -160,8 +165,8 @@ def stand_in(device: ET.Element, name: str) -> Optional[dict]:
     return None
 
 
-# Live's order; None where the engine has no curve yet (Bass Shaper, Hard Curve, Waveshaper)
-SATURATOR_CURVES = ("analog_clip", "soft_sine", None, "medium_curve", None, "sinoid_fold", "digital_clip", None)
+# Live's order; None where the engine has no curve yet (Bass Shaper, Waveshaper)
+SATURATOR_CURVES = ("analog_clip", "soft_sine", None, "medium_curve", "hard_curve", "sinoid_fold", "digital_clip", None)
 
 
 SIDECHAIN_EQ = ("lowshelf", "bell", "highshelf", "lowpass", "peak", "highpass")       # Live's order

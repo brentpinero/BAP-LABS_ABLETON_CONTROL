@@ -365,18 +365,23 @@ struct Compressor : Dsp
 };
 
 //==============================================================================
-// Fitted to recordings of Live 12.4's Saturator (2026-12-07). With its oversampling off, Live's
+// Fitted to recordings of Live 12.4's Saturator (2026-12-07 and 08). With its oversampling off, Live's
 // device is a curve applied sample by sample: Digital Clip is a clamp, Soft Sine is sin(pi/2 u)
 // clamped at 1, Sinoid Fold is the same sine left to fold, Medium Curve is 2u up to 1/3 then
-// 1 - (2 - 3u)^2 / 3 up to 2/3, and Analog Clip is a straight line up to 0.712 and a knee after
-// it (a fitted power curve, within 0.003 of Live up to u = 1.15). The DC filter is two one-pole
-// high-passes at 27.9 Hz before the drive; Soft Clip is the Analog Clip curve on the output.
-// Not covered: Colour with any amount set, Hard Curve, Bass Shaper and Waveshaper. Not cloned:
-// Live's oversampling, which delays the top octave by up to 1.8 samples and aliases less.
+// 1 - (2 - 3u)^2 / 3 up to 2/3, Hard Curve is atan(10u) / atan(10) clamped at 1, and Analog Clip
+// is a straight line up to 0.718 and a knee after it (a fitted power curve, within 0.002 of
+// Live). The DC filter is two one-pole high-passes at 27.9 Hz before the drive; Soft Clip is the
+// Analog Clip curve on the output.
+// Not covered: Bass Shaper, Waveshaper, and Colour with any amount set. Measured of Colour: it
+// lifts the signal before the curve (Base: a first-order shelf centred on 400 Hz; Depth: a bell
+// at Freq) and takes the lift out after, so it does nothing while the curve is a straight line;
+// lift, curve, inverse lift nulls single tones to -75 dB but noise only to -16 dB, so Live
+// recombines them some other way. Not cloned: Live's oversampling, which delays the top octave
+// by up to 1.8 samples and aliases less.
 // Unverified: whether Output comes before or after the output clip.
 struct Saturator : Dsp
 {
-    enum class Curve { analog, softSine, medium, sinoidFold, digital, unknown };
+    enum class Curve { analog, softSine, medium, hard, sinoidFold, digital, unknown };
     enum class Clip { none, soft, hard, unknown };
 
     Saturator (double rate, const juce::var& p)
@@ -390,6 +395,7 @@ struct Saturator : Dsp
         if (name == "analog_clip")   return Curve::analog;
         if (name == "soft_sine")     return Curve::softSine;
         if (name == "medium_curve")  return Curve::medium;
+        if (name == "hard_curve")    return Curve::hard;
         if (name == "sinoid_fold")   return Curve::sinoidFold;
         if (name == "digital_clip")  return Curve::digital;
         return Curve::unknown;
@@ -402,11 +408,12 @@ struct Saturator : Dsp
 
     static double analog (double u)
     {
-        const double edge = 0.71211, power = 7.83281, v = std::abs (u);
+        // fitted on recordings up to u = 13 (2026-12-08): within 0.002 everywhere; Live tops out at 0.9993
+        const double edge = 0.71782, power = 12.13229, top = 0.99926, v = std::abs (u);
         if (v < edge)
             return u;
-        const double z = juce::jmin (1.0, (v - edge) / (power * (1.0 - edge)));
-        return std::copysign (edge + (1.0 - edge) * (1.0 - std::pow (1.0 - z, power)), u);
+        const double z = juce::jmin (1.0, (v - edge) / (power * (top - edge)));
+        return std::copysign (edge + (top - edge) * (1.0 - std::pow (1.0 - z, power)), u);
     }
 
     double shaped (double u) const
@@ -416,6 +423,7 @@ struct Saturator : Dsp
             case Curve::softSine:    return std::sin (0.5 * pi * juce::jlimit (-1.0, 1.0, u));
             case Curve::sinoidFold:  return std::sin (0.5 * pi * u);
             case Curve::digital:     return juce::jlimit (-1.0, 1.0, u);
+            case Curve::hard:        return std::atan (10.0 * juce::jlimit (-1.0, 1.0, u)) / std::atan (10.0);     // within 0.001
             case Curve::medium:
             {
                 const double v = std::abs (u);

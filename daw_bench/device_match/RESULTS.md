@@ -142,40 +142,143 @@ Made by `python daw_bench/device_match/match.py`; the recordings themselves are 
 | 044 | 3 Filter Type A Low Pass 12dB, 3 Frequency A 10.2 kHz | -130.1 | -135.3 | -135.0 |
 | 045 | 3 Filter Type A Low Pass 48dB, 3 Frequency A 10.2 kHz | -129.0 | -134.8 | -128.9 |
 
-## Saturator: 16 of 19 takes scored, worst -11.0 dB, median -12.5 dB
+## EQ Eight in sets: 75 of 78 takes scored, worst -28.2 dB, median -126.3 dB; they cover 189 of the 225 devices in the saved sets
+
+| Take | Changed from the device as loaded | Left over (dB) | Below 4 kHz (dB) | Peak (dBFS) |
+|---|---|---|---|---|
+| 000 | a setting used 20 times in the saved sets (843713bf) | -128.0 | -134.1 | -135.0 |
+| 001 | a setting used 20 times in the saved sets (4b470b08) | no stand-in yet | | |
+| 002 | a setting used 14 times in the saved sets (018f1b2d) | -126.4 | -129.6 | -125.9 |
+| 003 | a setting used 14 times in the saved sets (1b659343) | no stand-in yet | | |
+| 004 | a setting used 8 times in the saved sets (93ece2dd) | -127.2 | -130.9 | -127.6 |
+| 005 | a setting used 6 times in the saved sets (8790cfe7) | -126.8 | -130.6 | -127.3 |
+| 006 | a setting used 6 times in the saved sets (cc4c5ea3) | -126.3 | -129.0 | -125.4 |
+| 007 | a setting used 6 times in the saved sets (46fb97ed) | -126.9 | -130.0 | -127.6 |
+| 008 | a setting used 4 times in the saved sets (81a6c268) | -126.4 | -129.1 | -126.7 |
+| 009 | a setting used 4 times in the saved sets (817e4cb5) | -126.7 | -130.1 | -127.6 |
+| 010 | a setting used 4 times in the saved sets (e70af158) | -127.0 | -129.9 | -125.7 |
+| 011 | a setting used 4 times in the saved sets (da032a71) | -126.9 | -130.6 | -127.3 |
+| 012 | a setting used 3 times in the saved sets (b5f021df) | -126.2 | -129.0 | -126.2 |
+| 013 | a setting used 3 times in the saved sets (e3042eea) | -126.9 | -132.4 | -131.9 |
+| 014 | a setting used 3 times in the saved sets (ca60817d) | -126.8 | -129.1 | -125.9 |
+| 015 | a setting used 2 times in the saved sets (a1d40a93) | -127.2 | -132.5 | -132.2 |
+| 016 | a setting used 2 times in the saved sets (a637eca3) | -129.0 | -135.3 | -130.3 |
+| 017 | a setting used 2 times in the saved sets (bd3eaa55) | -126.8 | -130.0 | -128.6 |
+| 018 | a setting used 2 times in the saved sets (8f3acfb7) | -126.1 | -128.2 | -126.2 |
+| 019 | a setting used 2 times in the saved sets (feba3b6d) | -126.4 | -128.7 | -126.4 |
+| 020 | a setting used 2 times in the saved sets (f149b66d) | -124.9 | -126.3 | -122.9 |
+| 021 | a setting used 2 times in the saved sets (e50aa571) | -125.8 | -128.1 | -123.5 |
+| 022 | a setting used 2 times in the saved sets (71970541) | -125.6 | -127.8 | -126.4 |
+| 023 | a setting used 2 times in the saved sets (ff5c10ff) | -126.4 | -129.4 | -126.2 |
+| 024 | a setting used 2 times in the saved sets (a2476cb8) | -122.7 | -123.2 | -121.1 |
+| 025 | a setting used 2 times in the saved sets (3e9350bc) | -141.9 | -142.0 | -144.5 |
+| 026 | a setting used 2 times in the saved sets (d80f8a8a) | -126.3 | -129.0 | -125.4 |
+| 027 | a setting used 2 times in the saved sets (9bd19050) | -126.2 | -128.9 | -124.5 |
+| 028 | a setting used 2 times in the saved sets (db1a205b) | -125.6 | -128.3 | -128.9 |
+| 029 | a setting used 2 times in the saved sets (90c3f543) | -126.6 | -128.9 | -125.7 |
+| 030 | a setting used 2 times in the saved sets (a70a0b83) | -126.3 | -130.1 | -125.9 |
+| 031 | a setting used 2 times in the saved sets (e1f783eb) | -127.5 | -131.7 | -128.2 |
+| 032 | a setting used 2 times in the saved sets (359f12fe) | -126.6 | -129.1 | -126.4 |
+| 033 | a setting used 2 times in the saved sets (cf3ed538) | -127.5 | -130.4 | -122.9 |
+| 034 | a setting used 2 times in the saved sets (e329961f) | -126.0 | -128.7 | -123.9 |
+| 035 | a setting used 2 times in the saved sets (dad42a77) | -125.8 | -129.0 | -122.4 |
+| 036 | a setting used 2 times in the saved sets (cc8e8a2d) | -125.7 | -127.6 | -124.5 |
+| 037 | a setting used 2 times in the saved sets (ef107461) | -126.1 | -128.4 | -126.4 |
+| 038 | a setting used 2 times in the saved sets (094fb68e) | -126.8 | -130.6 | -127.3 |
+| 039 | a setting used 2 times in the saved sets (0b2a16a7) | -126.1 | -128.3 | -126.4 |
+| 040 | a setting used 2 times in the saved sets (9ab2abbc) | -126.4 | -130.3 | -129.3 |
+| 041 | a setting used 2 times in the saved sets (d48160df) | -126.1 | -128.2 | -125.9 |
+| 042 | a setting used 2 times in the saved sets (bd5bf7ca) | -126.1 | -128.4 | -126.4 |
+| 043 | a setting used 2 times in the saved sets (e3949b4e) | -126.0 | -128.1 | -125.9 |
+| 044 | a setting used 2 times in the saved sets (5a2768d5) | -127.5 | -132.5 | -131.6 |
+| 045 | a setting used 2 times in the saved sets (12036f82) | -125.3 | -127.4 | -126.2 |
+| 046 | a setting used 2 times in the saved sets (c7afe250) | -129.2 | -135.2 | -132.5 |
+| 047 | a setting used 2 times in the saved sets (2c5e707c) | -127.6 | -131.5 | -129.3 |
+| 048 | a setting used 2 times in the saved sets (a3a3cc66) | -123.5 | -124.6 | -123.3 |
+| 049 | a setting used 2 times in the saved sets (079e09cc) | -125.5 | -127.4 | -123.5 |
+| 050 | a setting used 2 times in the saved sets (084b3837) | -129.1 | -135.4 | -135.0 |
+| 051 | a setting used 2 times in the saved sets (3a061adf) | -126.1 | -129.8 | -127.6 |
+| 052 | a setting used 2 times in the saved sets (150f2812) | -126.6 | -129.8 | -126.7 |
+| 053 | a setting used 2 times in the saved sets (b56d8260) | -127.0 | -130.2 | -127.6 |
+| 054 | a setting used 2 times in the saved sets (3ab2bfbd) | -127.1 | -130.7 | -128.2 |
+| 055 | a setting used 2 times in the saved sets (25189ec7) | -123.4 | -124.3 | -123.5 |
+| 056 | a setting used 2 times in the saved sets (aef0fcaa) | -119.2 | -119.1 | -121.7 |
+| 057 | a setting used 2 times in the saved sets (5a59d76d) | no stand-in yet | | |
+| 058 | a setting used 1 times in the saved sets (dbec3d50) | -127.3 | -132.4 | -132.5 |
+| 059 | a setting used 1 times in the saved sets (33372952) | -121.9 | -123.0 | -126.4 |
+| 060 | a setting used 1 times in the saved sets (07ddcd19) | -120.0 | -119.8 | -118.1 |
+| 061 | a setting used 1 times in the saved sets (152e75f1) | -126.3 | -129.0 | -125.1 |
+| 062 | a setting used 1 times in the saved sets (a9490e21) | -124.6 | -125.9 | -121.6 |
+| 063 | a setting used 1 times in the saved sets (2e89fd62) | -126.9 | -129.9 | -127.3 |
+| 064 | a setting used 1 times in the saved sets (b6b23800) | -116.4 | -116.0 | -118.5 |
+| 065 | a setting used 1 times in the saved sets (e1a4fdf2) | -129.7 | -135.5 | -135.0 |
+| 066 | a setting used 1 times in the saved sets (10e61de7) | -122.8 | -123.4 | -122.6 |
+| 067 | a setting used 1 times in the saved sets (3f377f88) | -45.0 | -62.6 | -40.8 |
+| 068 | a setting used 1 times in the saved sets (a06d8e6c) | -28.2 | -32.1 | -28.6 |
+| 069 | a setting used 1 times in the saved sets (0256cec3) | -125.9 | -129.5 | -127.3 |
+| 070 | a setting used 1 times in the saved sets (fefc0560) | -127.8 | -131.3 | -127.0 |
+| 071 | a setting used 1 times in the saved sets (5c4bde29) | -126.1 | -127.9 | -121.6 |
+| 072 | a setting used 1 times in the saved sets (bee9f9d1) | -127.3 | -132.8 | -133.6 |
+| 073 | a setting used 1 times in the saved sets (b6299dd5) | -118.8 | -119.2 | -122.9 |
+| 074 | a setting used 1 times in the saved sets (cace77e8) | -125.7 | -128.0 | -124.9 |
+| 075 | a setting used 1 times in the saved sets (e6c8150b) | -126.8 | -130.5 | -128.2 |
+| 076 | a setting used 1 times in the saved sets (f29d4fbe) | -116.1 | -116.4 | -122.2 |
+| 077 | a setting used 1 times in the saved sets (bd888831) | -125.9 | -127.9 | -125.9 |
+
+## Saturator: 17 of 19 takes scored, worst -11.0 dB, median -12.5 dB
 
 | Take | Changed from the device as loaded | Left over (dB) | Below 4 kHz (dB) | Peak (dBFS) |
 |---|---|---|---|---|
 | 000 | as loaded | -12.8 | -51.2 | -7.3 |
-| 001 | Drive 7.2 dB | -12.5 | -47.1 | -0.1 |
+| 001 | Drive 7.2 dB | -12.5 | -47.0 | -0.1 |
 | 002 | Drive -25 dB | -12.6 | -32.6 | -32.4 |
 | 003 | Drive 7.2 dB, Type Soft Sine | -12.0 | -43.4 | 3.1 |
-| 004 | Drive 7.2 dB, Color On Off | -12.5 | -47.1 | -0.1 |
-| 005 | Drive 7.2 dB, Output -31 dB | -12.5 | -26.9 | -30.9 |
-| 006 | Drive 7.2 dB, Dry/Wet 15 % | -23.5 | -59.4 | -16.6 |
-| 007 | Drive 7.2 dB, Post Clip Mode Soft Clip | -12.4 | -46.6 | -0.1 |
-| 008 | Drive 7.2 dB, Pre Dc Filter On | -11.8 | -43.6 | -0.1 |
+| 004 | Drive 7.2 dB, Color On Off | -12.5 | -47.0 | -0.1 |
+| 005 | Drive 7.2 dB, Output -31 dB | -12.5 | -26.8 | -30.9 |
+| 006 | Drive 7.2 dB, Dry/Wet 15 % | -23.5 | -59.3 | -16.6 |
+| 007 | Drive 7.2 dB, Post Clip Mode Soft Clip | -12.4 | -46.5 | -0.1 |
+| 008 | Drive 7.2 dB, Pre Dc Filter On | -11.8 | -43.4 | -0.1 |
 | 009 | Drive 25 dB | -11.0 | -24.8 | 6.0 |
 | 010 | Drive 7.2 dB, Type Bass Shaper | no stand-in yet | | |
-| 011 | Drive 7.2 dB, Output -5.4 dB | -12.5 | -48.3 | -5.5 |
-| 012 | Drive 7.2 dB, Dry/Wet 85 % | -13.1 | -48.5 | -1.5 |
-| 013 | Drive 7.2 dB, Post Clip Mode Hard Clip | -12.5 | -47.1 | -0.1 |
+| 011 | Drive 7.2 dB, Output -5.4 dB | -12.5 | -48.2 | -5.5 |
+| 012 | Drive 7.2 dB, Dry/Wet 85 % | -13.1 | -48.3 | -1.5 |
+| 013 | Drive 7.2 dB, Post Clip Mode Hard Clip | -12.5 | -47.0 | -0.1 |
 | 014 | Drive 7.2 dB, Type Medium Curve | -11.5 | -39.0 | 5.4 |
-| 015 | Drive 7.2 dB, Type Hard Curve | no stand-in yet | | |
+| 015 | Drive 7.2 dB, Type Hard Curve | -11.2 | -28.2 | 5.7 |
 | 016 | Drive 7.2 dB, Type Sinoid Fold | -11.9 | -43.0 | 3.1 |
 | 017 | Drive 7.2 dB, Type Digital Clip | -12.6 | -46.0 | -0.1 |
 | 018 | Drive 7.2 dB, Type Waveshaper | no stand-in yet | | |
+
+## Saturator curves: 10 of 15 takes scored, worst -60.8 dB, median -110.9 dB
+
+| Take | Changed from the device as loaded | Left over (dB) | Below 4 kHz (dB) | Peak (dBFS) |
+|---|---|---|---|---|
+| 000 | ColorOn False, PreDcFilter False, Oversampling False, PostClip 0, PostDrive 0, DryWet 1, BaseDrive 0, ColorDepth 0, Type 4, PreDrive -12 | -109.4 | -112.4 | -110.5 |
+| 001 | ColorOn False, PreDcFilter False, Oversampling False, PostClip 0, PostDrive 0, DryWet 1, BaseDrive 0, ColorDepth 0, Type 4, PreDrive 0 | -112.3 | -114.5 | -109.7 |
+| 002 | ColorOn False, PreDcFilter False, Oversampling False, PostClip 0, PostDrive 0, DryWet 1, BaseDrive 0, ColorDepth 0, Type 4, PreDrive 7.2 | -114.9 | -116.9 | -108.8 |
+| 003 | ColorOn False, PreDcFilter False, Oversampling False, PostClip 0, PostDrive 0, DryWet 1, BaseDrive 0, ColorDepth 0, Type 4, PreDrive 15 | -114.6 | -116.3 | -104.9 |
+| 004 | ColorOn False, PreDcFilter False, Oversampling False, PostClip 0, PostDrive 0, DryWet 1, BaseDrive 0, ColorDepth 0, Type 4, PreDrive 25 | -115.5 | -120.7 | -101.5 |
+| 005 | ColorOn False, PreDcFilter False, Oversampling False, PostClip 0, PostDrive 0, DryWet 1, BaseDrive 0, ColorDepth 0, Type 0, PreDrive -12 | -119.9 | -126.2 | -140.3 |
+| 006 | ColorOn False, PreDcFilter False, Oversampling False, PostClip 0, PostDrive 0, DryWet 1, BaseDrive 0, ColorDepth 0, Type 0, PreDrive 0 | -98.1 | -105.0 | -60.6 |
+| 007 | ColorOn False, PreDcFilter False, Oversampling False, PostClip 0, PostDrive 0, DryWet 1, BaseDrive 0, ColorDepth 0, Type 0, PreDrive 7.2 | -62.4 | -63.0 | -54.1 |
+| 008 | ColorOn False, PreDcFilter False, Oversampling False, PostClip 0, PostDrive 0, DryWet 1, BaseDrive 0, ColorDepth 0, Type 0, PreDrive 15 | -60.8 | -64.0 | -54.1 |
+| 009 | ColorOn False, PreDcFilter False, Oversampling False, PostClip 0, PostDrive 0, DryWet 1, BaseDrive 0, ColorDepth 0, Type 0, PreDrive 25 | -62.5 | -64.5 | -54.1 |
+| 010 | ColorOn False, PreDcFilter False, Oversampling False, PostClip 0, PostDrive 0, DryWet 1, BaseDrive 0, ColorDepth 0, Type 2, PreDrive -12 | no stand-in yet | | |
+| 011 | ColorOn False, PreDcFilter False, Oversampling False, PostClip 0, PostDrive 0, DryWet 1, BaseDrive 0, ColorDepth 0, Type 2, PreDrive 0 | no stand-in yet | | |
+| 012 | ColorOn False, PreDcFilter False, Oversampling False, PostClip 0, PostDrive 0, DryWet 1, BaseDrive 0, ColorDepth 0, Type 2, PreDrive 7.2 | no stand-in yet | | |
+| 013 | ColorOn False, PreDcFilter False, Oversampling False, PostClip 0, PostDrive 0, DryWet 1, BaseDrive 0, ColorDepth 0, Type 2, PreDrive 15 | no stand-in yet | | |
+| 014 | ColorOn False, PreDcFilter False, Oversampling False, PostClip 0, PostDrive 0, DryWet 1, BaseDrive 0, ColorDepth 0, Type 2, PreDrive 25 | no stand-in yet | | |
 
 ## Saturator in sets: 22 of 33 takes scored, worst -12.4 dB, median -17.7 dB; they cover 113 of the 157 devices in the saved sets
 
 | Take | Changed from the device as loaded | Left over (dB) | Below 4 kHz (dB) | Peak (dBFS) |
 |---|---|---|---|---|
 | 000 | a setting used 29 times in the saved sets (e4db0bea) | -12.5 | -49.1 | -1.6 |
-| 001 | a setting used 21 times in the saved sets (896ef1b8) | -106.0 | -112.9 | -68.5 |
+| 001 | a setting used 21 times in the saved sets (896ef1b8) | -98.1 | -105.0 | -60.6 |
 | 002 | a setting used 20 times in the saved sets (ce273a0d) | no stand-in yet | | |
 | 003 | a setting used 18 times in the saved sets (09ce5075) | -12.6 | -50.4 | -3.5 |
 | 004 | a setting used 8 times in the saved sets (aade92a6) | -12.4 | -48.0 | -0.6 |
-| 005 | a setting used 6 times in the saved sets (52e2ea99) | -12.8 | -50.7 | -4.3 |
+| 005 | a setting used 6 times in the saved sets (52e2ea99) | -12.8 | -50.6 | -4.3 |
 | 006 | a setting used 6 times in the saved sets (8e641384) | no stand-in yet | | |
 | 007 | a setting used 4 times in the saved sets (5c37fc6b) | -12.8 | -50.9 | -5.6 |
 | 008 | a setting used 4 times in the saved sets (d66d7193) | -48.3 | -48.0 | -44.9 |
@@ -189,10 +292,10 @@ Made by `python daw_bench/device_match/match.py`; the recordings themselves are 
 | 016 | a setting used 2 times in the saved sets (60597a1d) | -55.1 | -54.9 | -56.9 |
 | 017 | a setting used 2 times in the saved sets (c8fd3e62) | no stand-in yet | | |
 | 018 | a setting used 2 times in the saved sets (67ad288f) | -12.8 | -51.2 | -7.3 |
-| 019 | a setting used 2 times in the saved sets (31cd0bb4) | -12.8 | -49.9 | -3.3 |
+| 019 | a setting used 2 times in the saved sets (31cd0bb4) | -12.8 | -49.7 | -3.3 |
 | 020 | a setting used 2 times in the saved sets (27c40b2d) | -18.1 | -55.1 | -10.2 |
 | 021 | a setting used 2 times in the saved sets (7eeb669a) | no stand-in yet | | |
-| 022 | a setting used 2 times in the saved sets (905d60ff) | -48.3 | -48.1 | -49.9 |
+| 022 | a setting used 2 times in the saved sets (905d60ff) | -48.4 | -48.2 | -49.9 |
 | 023 | a setting used 2 times in the saved sets (bbb409ae) | -59.6 | -59.4 | -60.8 |
 | 024 | a setting used 1 times in the saved sets (954e57a3) | -12.8 | -50.8 | -5.3 |
 | 025 | a setting used 1 times in the saved sets (0e8c30ad) | no stand-in yet | | |

@@ -109,6 +109,8 @@ def test_saturator_applies_its_curve_sample_by_sample(dry):
     v = np.abs(drive * audio)
     medium = np.sign(audio) * np.where(v < 1 / 3, 2 * v, np.where(v < 2 / 3, (3 - (2 - 3 * v) ** 2) / 3, 1.0))
     assert match.null_dbfs(got("sat_medium", type="medium_curve", drive_db=6.0), medium) < -110
+    hard = np.arctan(10 * np.clip(drive * audio, -1, 1)) / np.arctan(10)
+    assert match.null_dbfs(got("sat_hard", type="hard_curve", drive_db=6.0), hard) < -110
     analog = got("sat_analog", type="analog_clip", drive_db=6.0)
     quiet = np.abs(drive * audio) < 0.7                                         # a straight line under the knee, never past 1 above it
     assert np.max(np.abs(analog - drive * audio)[quiet]) < 1e-6 and np.max(np.abs(analog)) <= 1.0
@@ -128,8 +130,8 @@ def test_saturator_dc_filter_takes_out_an_offset_only(dry):
 
 
 def test_an_unknown_saturator_curve_fails_the_render(tmp_path):
-    with pytest.raises(RuntimeError, match="hard_curve"):
-        match.through("saturator", {"type": "hard_curve"}, tmp_path)
+    with pytest.raises(RuntimeError, match="bass_shaper"):
+        match.through("saturator", {"type": "bass_shaper"}, tmp_path)
 
 
 def test_eq_bands_follow_the_filter_maths(dry):

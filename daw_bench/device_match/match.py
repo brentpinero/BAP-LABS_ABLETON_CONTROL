@@ -165,8 +165,8 @@ def compressor_from_live(p: dict) -> dict:
 def saturator_from_live(p: dict) -> dict:
     """Live's Saturator parameters as the engine's, or None where the clone has no such curve or the
     Colour stage is doing something."""
-    curve = {"Analog Clip": "analog_clip", "Soft Sine": "soft_sine", "Medium Curve": "medium_curve", "Sinoid Fold": "sinoid_fold",
-             "Digital Clip": "digital_clip"}.get(p["Type"][1])
+    curve = {"Analog Clip": "analog_clip", "Soft Sine": "soft_sine", "Medium Curve": "medium_curve", "Hard Curve": "hard_curve",
+             "Sinoid Fold": "sinoid_fold", "Digital Clip": "digital_clip"}.get(p["Type"][1])
     if curve is None or (p["Color On"][1] == "On" and (p["Color Amt Low"][0] != 0.5 or p["Color Amt Hi"][0] != 0.5)):
         return None
     shown = lambda name: float(p[name][1].split()[0])
@@ -208,7 +208,7 @@ def against_live(recorded: str, take: int, workdir: str | Path) -> dict:
 
 
 SCORED = ("Utility", "Utility bass mono", "EQ Eight", "EQ Eight bands", "Compressor", "Utility in sets", "EQ Eight in sets",
-          "Compressor in sets", "Saturator", "Saturator in sets")
+          "Compressor in sets", "Saturator", "Saturator in sets", "Saturator curves")
 LOW = 4000.0                                                 # Hz; below it Live's oversampled devices add no delay
 
 

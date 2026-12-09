@@ -31,7 +31,8 @@ def eq8(mode=0) -> ET.Element:
     bands = band(0, "true", 0, 80, 0, 0.71) + band(1, "false", 3, 200, 6, 1) + band(2, "true", 3, 1000, -4.5, 2) \
         + band(3, "true", 5, 8000, 3, 0.71)
     return ET.fromstring(f'<Eq8>{manual("On", "true")}<Mode Value="{mode}"/>{manual("GlobalGain", -1.5)}'
-                         f'{manual("Scale", 0.5)}{bands}</Eq8>')
+                         f'{manual("Scale", 0.5)}{bands}{manual("AdaptiveQ", "true")}<AdaptiveQFactor Value="1.2"/>'
+                         f'<AdaptiveQAffectsShelves Value="true"/></Eq8>')
 
 
 def utility(**changes) -> ET.Element:
@@ -49,6 +50,8 @@ def test_eq_eight_bands_carry_over_in_their_own_units():
         {"type": "lowcut48", "hz": 80.0, "gain_db": 0.0, "q": 0.71},
         {"type": "bell", "hz": 1000.0, "gain_db": -4.5, "q": 2.0},
         {"type": "highshelf", "hz": 8000.0, "gain_db": 3.0, "q": 0.71}]
+    # Live keeps the switch under Manual and the two beside it directly (read wrongly until 2026-12-08)
+    assert (found["params"]["adaptive_q"], found["params"]["adaptive_q_factor"], found["params"]["adaptive_q_shelves"]) == (True, 1.2, True)
 
 
 def test_utility_carries_over_with_its_gain_in_db():
@@ -104,8 +107,9 @@ def test_a_saturator_carries_over_unless_colour_or_an_unfitted_curve_is_in_play(
         "type": "soft_sine", "drive_db": 1.71428776, "dc_filter": False, "output_clip": "soft", "output_db": -3.0, "mix": 0.62}}
     assert als_import.stand_in(saturator(ColorOn="false", BaseDrive="8.2", Type="5"), "Saturator")["params"]["type"] == "sinoid_fold"   # colour set but off
     for unplayable in (saturator(BaseDrive="8.2"), saturator(ColorDepth="-9"),            # colour doing something
-                       saturator(Type="4"), saturator(Type="2"), saturator(Type="7")):    # Hard Curve, Bass Shaper, Waveshaper
+                       saturator(Type="2"), saturator(Type="7")):                         # Bass Shaper, Waveshaper
         assert als_import.stand_in(unplayable, "Saturator") is None
+    assert als_import.stand_in(saturator(Type="4"), "Saturator")["params"]["type"] == "hard_curve"
     assert als_import.stand_in(ET.fromstring("<Saturator/>"), "Saturator") is None
 
 
@@ -139,3 +143,13 @@ def test_an_imported_stand_in_reaches_the_engine_as_one_of_its_own_devices(tmp_p
         p.set(off, enabled=True, plugin={"format": "native", "kind": "reverb9"})
     with pytest.raises(ProjectError, match="no built-in device"):
         rd.compile_job(p, tmp_path)
+
+
+def test_a_ducker_with_no_key_routed_passes_audio_and_a_keyed_one_stays_a_placeholder():
+    def ducker(target):
+        return ET.fromstring(f'<MxDeviceAudioEffect><InRoutings><MxDInRoutable Id="0"><Routable><Target Value="{target}"/></Routable>'
+                             '</MxDInRoutable></InRoutings></MxDeviceAudioEffect>')
+    name = "BAP_LABS-GMaudio-Ducker-1.6.amxd"
+    assert als_import.stand_in(ducker("AudioIn/None"), name) == {"kind": "passthrough", "params": {}}
+    assert als_import.stand_in(ducker("AudioIn/Track.12/PostFxOut"), name) is None
+    assert als_import.stand_in(ducker("AudioIn/None"), "Some Other Device.amxd") is None

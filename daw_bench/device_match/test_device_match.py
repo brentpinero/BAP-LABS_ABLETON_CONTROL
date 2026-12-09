@@ -131,7 +131,7 @@ def test_probes_answer_each_question_and_leave_the_set_as_it_was(monkeypatch):
     assert out["create_changes_selection"] == ["selected_track"] and out["create_keeps_state"] == []
     assert out["insert_device"] == {"ok": True, "changed": []}
     assert out["group"] == {"index_inside_joins": True, "index_after_last_child_joins": True, "duplicate_joins": True}
-    assert out["undo_step"] == {"available": True, "tracks_made": 2, "one_undo_removed": 2, "single_step": True}
+    assert out["undo_step"] == {"available": True, "tracks_made": 2, "undos_needed": 1, "single_step": True}
     assert [t.name for t in client.ctx._song.tracks] == ["Recs", "Idea 1"]
     text = lp.table(out)
     assert "12.4.16" in text and "nothing changes" in text and "not shown" in text

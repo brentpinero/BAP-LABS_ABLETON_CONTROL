@@ -177,6 +177,26 @@ def key() -> np.ndarray:
     return np.stack([out, out], axis=1)
 
 
+def midi_pattern() -> list:
+    """The notes an instrument is recorded with: (pitch, start beat, length in beats, velocity) at
+    120 BPM. Single hits, a velocity ladder, a pitch ladder, pairs closing in on each other (does
+    a new note cut the last?), a very short and a long note (trigger or gate?), two pitches at once,
+    a roll 105 ms apart, and a kick pattern with ghost notes."""
+    notes = [(60, b, 0.25, 100) for b in (2, 4, 6)]
+    notes += [(60, 8 + 2 * i, 0.25, v) for i, v in enumerate((127, 100, 64, 32, 1))]
+    notes += [(p, 18 + 2 * i, 0.25, 100) for i, p in enumerate((48, 53, 57, 58, 60, 72))]
+    for beat, gap in ((30, 0.125), (32, 0.25), (34, 0.5), (36, 1.0)):
+        notes += [(60, beat, 0.1, 100), (60, beat + gap, 0.1, 100)]
+    notes += [(60, 38, 0.03125, 100), (60, 40, 1.75, 100)]
+    notes += [(60, 42, 0.25, 100), (64, 42.125, 0.25, 100)]
+    notes += [(57, 44 + 0.21 * i, 0.1, 100) for i in range(8)]
+    for beat in range(48, 60):
+        notes.append((57, beat, 0.25, 110 if beat % 4 == 0 else 96))
+        if beat % 2:
+            notes.append((57, beat + 0.75, 0.2, 60))
+    return notes
+
+
 # A key that asks a triggered device what it counts as a hit. One event every 1.1 s from 1 s on:
 # (what, value). A "hit" is 5 ms of 1 kHz at -6 dBFS unless said otherwise.
 PROBE_EVENTS = (

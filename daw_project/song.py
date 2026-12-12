@@ -337,7 +337,7 @@ class Song:
 
     def add_device(self, track: str, plugin: str, params: Optional[dict] = None, preset_file: Optional[str] = None,
                    index: Optional[int] = None) -> str:
-        """Add a plugin (name from plugins(), or a .vst3 path) to a track's chain, with params {title: 0..1} and a preset file; returns the device id. "builtin:eq" / "builtin:utility" add the engine's own devices (params in real units)."""
+        """Add a plugin (name from plugins(), or a .vst3 path) to a track's chain, with params {title: 0..1} and a preset file; returns the device id. "builtin:<kind>" adds an engine device (eq, utility, sampler {"file"}...; params in real units)."""
         if plugin.startswith("builtin:"):
             kind, tid = plugin.split(":", 1)[1], self.find(track)
             if kind not in NATIVE_KINDS or preset_file:

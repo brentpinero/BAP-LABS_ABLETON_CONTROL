@@ -172,3 +172,27 @@ def test_the_trigger_probe_puts_each_event_where_its_table_says():
             assert np.max(np.abs(before)) == 0.0                                # out of silence
         if what == "level_db":
             assert np.max(np.abs(probe[at:at + 480, 0])) == pytest.approx(10 ** (value / 20), rel=0.01)
+
+
+def test_the_note_pattern_fits_the_recording_and_asks_each_question():
+    notes = signals.midi_pattern()
+    assert notes == signals.midi_pattern()                                   # the same every time
+    assert all(0 < start and start + length < signals.SECONDS * 2 for _, start, length, _ in notes)     # beats at 120 BPM
+    assert all(1 <= velocity <= 127 and 0 <= pitch <= 127 for pitch, _, _, velocity in notes)
+    assert {1, 32, 64, 100, 127} <= {n[3] for n in notes} and {48, 60, 72} <= {n[0] for n in notes}
+    starts = sorted(n[1] for n in notes)
+    assert min(b - a for a, b in zip(starts, starts[1:])) < 0.25              # notes close enough to cut each other
+
+
+def test_a_preset_finds_its_sample_by_full_path():
+    import gzip
+    import xml.etree.ElementTree as ET
+    import set_presets
+    device = ET.fromstring('<DrumCell Id="3"><On><Manual Value="false"/></On><SampleRef><FileRef><RelativePathType Value="6"/>'
+                           '<RelativePath Value="Samples/kick.wav"/><Path Value="/music/Samples/kick.wav"/></FileRef></SampleRef></DrumCell>')
+    saved = ET.fromstring(gzip.decompress(set_presets.preset_bytes(device, {"MajorVersion": "5"})))[0]
+    assert saved.attrib == {} and saved.find("On/Manual").get("Value") == "true"
+    ref = saved.find("SampleRef/FileRef")
+    assert (ref.find("RelativePathType").get("Value"), ref.find("RelativePath").get("Value")) == ("0", "")
+    assert ref.find("Path").get("Value") == "/music/Samples/kick.wav"
+    assert device.find("SampleRef/FileRef/RelativePathType").get("Value") == "6"       # the set's own device is not touched

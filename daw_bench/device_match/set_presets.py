@@ -35,7 +35,7 @@ USER_LIBRARY = Path.home() / "Music" / "Ableton" / "User Library"
 CLASSES = {"Compressor2": "Compressor", "GlueCompressor": "Glue Compressor", "Saturator": "Saturator", "Roar": "Roar",
            "Reverb": "Reverb", "Amp": "Amp", "Echo": "Echo", "MultibandDynamics": "Multiband Dynamics",
            "AutoFilter2": "Auto Filter", "AutoFilter": "Auto Filter (old)", "GrainDelay": "Grain Delay",
-           "FilterDelay": "Filter Delay", "Eq8": "EQ Eight", "StereoGain": "Utility", "OriginalSimpler": "Simpler",
+           "FilterDelay": "Filter Delay", "Eq8": "EQ Eight", "StereoGain": "Utility", "OriginalSimpler": "Simpler", "DrumCell": "Drum Cell",
            "MxDeviceAudioEffect": "Max Audio Effect"}
 
 # State that does not change the sound: ids, what is folded or selected on screen, names, automation hooks.
@@ -84,6 +84,11 @@ def preset_bytes(device: ET.Element, header: dict) -> bytes:
     device.attrib.clear()                                   # inside a set it carries an Id; with one, Live will not load it
     if (on := device.find("On/Manual")) is not None:
         on.set("Value", "true")
+    for ref in device.iter("FileRef"):                      # a sample: found by its full path, not relative to the set's project
+        if ref.find("RelativePathType") is not None and ref.find("Path") is not None and ref.find("Path").get("Value"):
+            ref.find("RelativePathType").set("Value", "0")
+            if ref.find("RelativePath") is not None:
+                ref.find("RelativePath").set("Value", "")
     root = ET.Element("Ableton", header)
     root.append(device)
     return gzip.compress(b'<?xml version="1.0" encoding="UTF-8"?>\n' + ET.tostring(root, encoding="utf-8"))
@@ -122,7 +127,9 @@ def write_variants(name: str, cls: str, variants: list, user_library: Path = USE
     saved = [e for e in json.loads((REFS / "set_presets.json").read_text()) if e["class"] == cls]
     if not saved:
         raise RuntimeError(f"no saved-set preset of {cls} to start from; run set_presets.py sets.txt --write first")
-    root = ET.fromstring(gzip.open(REFS / "set_presets" / saved[0]["file"]).read())
+    roots = [ET.fromstring(gzip.open(REFS / "set_presets" / e["file"]).read()) for e in saved]
+    # an instrument starts from the commonest preset whose sample is on disk (one without plays nothing)
+    root = next((r for r in roots if any(Path(p.get("Value")).is_file() for p in r.iter("Path") if p.get("Value"))), roots[0])
     out = folder(user_library)
     out.mkdir(parents=True, exist_ok=True)
     entries = []

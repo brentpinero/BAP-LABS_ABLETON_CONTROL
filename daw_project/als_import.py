@@ -131,6 +131,8 @@ def stand_in(device: ET.Element, name: str) -> Optional[dict]:
         return {"kind": "passthrough", "params": {}}
     if any(k in name.lower() for k in KEYED_ONLY):
         return _ducker(device)
+    if device.tag in ("OriginalSimpler", "DrumCell"):
+        return _sampler(device)
     if device.tag == "StereoGain" and _v(device, "MidSideBalanceOn", "false") == "false" and _v(device, "LegacyMode", "false") == "false":
         return {"kind": "utility", "params": {
             "channel_mode": CHANNEL_MODES[int(_f(device, "ChannelMode/Manual", 1))],
@@ -170,6 +172,57 @@ SATURATOR_CURVES = ("analog_clip", "soft_sine", None, "medium_curve", "hard_curv
 
 
 SIDECHAIN_EQ = ("lowshelf", "bell", "highshelf", "lowpass", "peak", "highpass")       # Live's order
+
+
+def _m(element: ET.Element, path: str, default=0.0):
+    """A setting at `path`: its Manual value where it has one (an automatable parameter), else its
+    own; a number unless `default` is text."""
+    node = element.find(path)
+    node = node.find("Manual") if node is not None and node.find("Manual") is not None else node
+    value = default if node is None or node.get("Value") is None else node.get("Value")
+    return value if isinstance(default, str) else float(value)
+
+
+def _sampler(device: ET.Element) -> Optional[dict]:
+    """The engine sampler standing in for a Simpler in one-shot mode or a Drum Cell in trigger
+    mode, playing one sample that is on disk; None for anything else. Not covered: Simpler's
+    classic and slicing modes, a one-shot that stops with its key ("Gate"), its filter, pitch envelope, LFO, pan and warping, several samples
+    in one Simpler, and Drum Cell's gate mode, filter (below 20 kHz) and built-in effects."""
+    ref = next(iter(device.iter("SampleRef")), None)
+    file = _v(ref, "FileRef/Path", "") if ref is not None else ""
+    frames = int(_f(ref, "DefaultDuration", 0)) if ref is not None else 0
+    if not file or not Path(file).is_file() or frames <= 0:
+        return None                                              # no sample loaded, or it is gone
+    if device.tag == "DrumCell":
+        effects = ("PitchEnvelope", "SubOsc", "Noise", "Punch", "Fm", "RingMod")
+        if (_m(device, "Voice_Envelope_Mode") != 0 or _m(device, "Effect_StretchFactor", 1.0) != 1.0
+                or (_m(device, "Voice_Filter_On", "false") == "true" and _m(device, "Voice_Filter_Frequency", 22000.0) < 20000.0)
+                or (_m(device, "Effect_On", "false") == "true" and any(_m(device, f"Effect_{e}Amount") for e in effects))):
+            return None
+        start = round(_m(device, "Voice_PlaybackStart") * frames)
+        end = min(frames, start + round(_m(device, "Voice_PlaybackLength", 1.0) * frames))
+        return {"kind": "sampler", "params": {
+            "file": file, "root": 60, "start": start, "end": end,
+            "transpose": _m(device, "Voice_Transpose") + _m(device, "Voice_Detune") / 100.0,
+            "gain_db": round(_m(device, "Volume") + 20.0 * math.log10(max(_m(device, "Voice_Gain", 1.0), 1e-9)), 4),
+            "velocity_to_volume": _m(device, "Voice_VelocityToVolume"),
+            "fade_in_ms": _m(device, "Voice_Envelope_Attack") * 1000.0,
+            "hold_ms": _m(device, "Voice_Envelope_Hold") * 1000.0, "decay_ms": _m(device, "Voice_Envelope_Decay") * 1000.0,
+            # a slice that stops short of the sample's end is faded out over its last 10 ms
+            "fade_out_ms": 10.0 if end < frames else 0.0, "fade_out_curve": "cosine", "voices": 1}}
+    parts = device.findall("Player/MultiSampleMap/SampleParts/MultiSamplePart")
+    if (len(parts) != 1 or _m(device, "Globals/PlaybackMode") != 1 or _m(device, "Filter/IsOn", "false") == "true" or _m(device, "Pitch/Envelope/IsOn", "false") == "true"
+            or _m(parts[0], "SampleWarpProperties/IsWarped", "false") == "true" or _m(device, "VolumeAndPan/Panorama") != 0
+            or _m(parts[0], "Panorama") != 0 or _m(device, "VolumeAndPan/OneShotEnvelope/SustainMode") != 0):
+        return None
+    one_shot = "VolumeAndPan/OneShotEnvelope/"
+    return {"kind": "sampler", "params": {
+        "file": file, "root": int(_m(parts[0], "RootKey", 60)), "start": int(_m(parts[0], "SampleStart")),
+        "end": min(frames, int(_m(parts[0], "SampleEnd", frames - 1)) + 1),
+        "transpose": _m(device, "Pitch/TransposeKey") + _m(device, "Pitch/TransposeFine") / 100.0,
+        "gain_db": round(_m(device, "VolumeAndPan/Volume") + 20.0 * math.log10(max(_m(parts[0], "Volume", 1.0), 1e-9)), 4),
+        "velocity_to_volume": _m(device, "VolumeAndPan/VolumeVelScale"),
+        "fade_in_ms": _m(device, one_shot + "FadeInTime"), "fade_out_ms": _m(device, one_shot + "FadeOutTime", 0.1), "voices": 1}}
 
 
 def _ducker(device: ET.Element) -> Optional[dict]:

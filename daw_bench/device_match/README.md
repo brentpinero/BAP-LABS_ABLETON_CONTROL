@@ -28,9 +28,10 @@ Results land in `refs/` (not committed): `live_probes.json`, and per device `par
 | `capture_refs.py` | Drives Live: reads each device's parameters, records it at a spread of settings |
 | `live_probes.py` | File path, one-step undo, tracks into a group, selection left alone, stock device insert, snapshot time |
 | `match.py` | Plays the signal through an engine device and measures it (response, step levels, null) |
-| `test_device_match.py`, `test_native_devices.py` | Tests, without Live: the signal, the settings spread, the probes against a stand-in, and the engine devices against filter maths |
+| `whole_set.py` | The whole-set check: a saved set imported and rendered track by track against stems Live recorded from it (loudness, seven bands, level over time). Results stay out of git |
+| `test_whole_set.py`, `test_device_match.py`, `test_native_devices.py` | Tests, without Live: the signal, the settings spread, the probes against a stand-in, and the engine devices against filter maths |
 
-## State (2026-12-08)
+## State (2026-12-12)
 
 Fitted to recordings of Live 12.4.16 at 44.1 kHz (`RESULTS.md` has every take):
 
@@ -41,9 +42,35 @@ Fitted to recordings of Live 12.4.16 at 44.1 kHz (`RESULTS.md` has every take):
 | Compressor (peak and RMS, Log envelope) | 21 swept takes null at -46 dB or better (median -70); the sets' settings, imported as a set would be, at -89 dB or better | 345 of 356; the other 11 are keyed from another track |
 | Saturator (Analog Clip, Soft Sine, Medium Curve, Hard Curve, Sinoid Fold, Digital Clip) | With Live's oversampling off: -46 to -115 dB (Hard Curve -109 or better, Analog Clip -61 or better up to 25 dB of drive). With it on: about -50 dB below 4 kHz, -12 dB over the whole band, because Live delays the top octave by up to 1.8 samples | 113 of 157; the rest have a Colour amount set |
 | GMaudio Ducker (Max for Live) | With no key routed it passes the audio (75 recorded settings, -130 dB or exact). Keyed, a 1 kHz tone ducked by a saved set's own kick pattern and snare track (13 recordings at the sets' settings): -32 dB, with all 78 of Live's hits found and no others. Not right on keys that are not hits (bursts of noise, a held 60 Hz tone) | 296 of 300 (122 with no key, 174 keyed from a track's output); the other 4 sit inside racks with parallel chains, which are not imported yet |
+| Simpler (one-shot, trigger) and Drum Cell (trigger) | Played by the engine's `sampler` from a fixed note pattern (single notes, a velocity ladder, a pitch ladder, pairs that cut each other, a roll, a kick pattern). Simpler at the sets' settings: 12 of 16 recorded settings scored, median -40 dB, worst -21 dB; single notes -124 dB, pitched notes -100 dB or better. Drum Cell: 3 of 3, about -32 dB (unpitched notes -43 dB; with its Stretch effect on, Live shifts the level of some pitches by up to 0.9 dB, which is not copied) | 20 of 29 play (16 of 25 Simplers, 4 of 4 Drum Cells); the rest are classic or slicing mode, have a filter or pitch envelope on, or their sample is gone |
 | Meters | Pass the audio through | 20 |
 
-**979 of the 1,591 devices the engine could not play now play** (279 before fitting; the cut line is 1,352).
+**999 of the 1,591 devices the engine could not play now play** (279 before fitting; the cut line is 1,352).
+
+### How true the copy of a whole set is (2026-12-12)
+
+One song has Live stems on disk (an earlier corpus: each track and group after its devices and
+before its fader, 102 s, once as the set has it and once with its effects off). The set as saved
+four days later was imported and each of the 69 tracks and groups found in both was rendered the
+same way, with keyed devices keyed as in the song, and compared with Live's stem:
+
+| Stems | Count | Loudness off by (median) | Within 1 LU / 3 LU | Worst of seven bands off by (median) |
+|---|---|---|---|---|
+| Every device on the track plays | 34 | 0.5 LU | 28 / 30 | 2.2 dB |
+| A device that was on does not play yet | 34 | 2.9 LU | 7 / 18 | 8.5 dB |
+| Hosted synth alone, effects off | 15 | 0.2 LU | 12 / 15 | 1.4 dB |
+
+- The copy and Live line up in time to one 20 ms frame on 96 stems.
+- Missing devices on the stems that are more than 3 LU or 6 dB in a band away: Roar 19, Reverb 12,
+  EQ Eight (mid/side or oversampled) 11, Auto Filter 14 (both versions), the two delays 12,
+  Multiband Dynamics 6, racks 6, Limiter 6. On tracks where Roar is the only missing device
+  (12): 2.2 LU and 6.5 dB.
+- Eight stems are far off with nothing missing (audio tracks and groups; up to 8.7 LU). Not yet
+  explained: the set was saved after the stems were recorded, so clips or settings may differ.
+- 14 of Live's effects-off recordings hold a different passage from the same track's full-chain
+  recording (sound at other moments), so they are not scored; one stem is silent on both sides.
+- Not covered: returns and the master (the renderer has no stem for them yet), and a second song
+  (needs a Live recording of a real project).
 
 What the recordings showed that the plan did not expect:
 
@@ -72,11 +99,17 @@ What the recordings showed that the plan did not expect:
 - Still wrong on keys that are not hits: bursts of noise (Live fires again 140 to 170 ms in; the
   rule fires at other moments) and a held 60 Hz tone (Live fires once more at its end; the rule
   fires a few times near its start). The lockout was read only at Hold 40 ms, Release 125 ms.
-- **95 of the 174 keyed duckers take their key from a MIDI track that plays Drum Cell (36), Simpler (53) or an
-  instrument behind a Max MIDI effect (6), none of which the engine can play yet.** There those keys are silent, so the
-  duckers do nothing there and the kick or snare itself is missing from the mix. The other 78
-  are keyed from audio tracks, which play. Sample playback for those two devices is what makes
-  the duckers (and the drums) real in the copy.
+- **The duckers' keys are mostly drum samplers.** 95 of the 174 keyed duckers take their key from a MIDI track
+  that plays Drum Cell (36), Simpler (53) or an instrument behind a Max MIDI effect (6). With the
+  `sampler` stand-in, 155 of the 174 keys now sound in the copy (83 from a sampler, 72 from audio
+  tracks). The other 19: the key track has no clips (7), sits behind a Max MIDI effect (6), or
+  plays a Simpler setting that is not converted (6).
+- **What the sampler recordings showed:** both devices set a note's level as
+  `volume + 0.4 x velocity-to-volume x (velocity - 70)` dB; with one voice, a note that arrives
+  while the last still sounds fades it out over 1 ms and itself starts 1 ms late; a note between
+  two samples starts on the later one; Drum Cell's level creeps from 0.915 to 1 over its Hold
+  time and then falls by 1/e every tenth of its Decay time, timed in the sample's own speed. A
+  preset written from a set only finds its sample when the file reference is made absolute.
 - 23 of the 36 recorded ducker settings store a key track's name and did not take the test key,
   even with the scratch set's own tracks renamed while recording, so they recorded as unity.
   Their knob values are the same as the 13 that were scored, apart from two with a shorter
@@ -107,9 +140,8 @@ Open, each needing Live on a scratch set:
 - The ducker at other Curve, Envelope Mode and Invert settings (none used in the sets), whether it
   delays the audio by its 10 ms look-ahead (a steady tone cannot show it), its lockout at other
   Hold and Release settings, and a recording of the two shorter-Release settings.
-- Simpler and Drum Cell as one-shot sample players (the sets' kick and snare sources).
 - Not started: Glue Compressor, Multiband Dynamics, Auto Filter, Reverb, Echo, Amp, Roar, the two
-  delays, Simpler. Recordings of each exist at the sets' settings (Roar: 50 settings, all active).
+  delays. Recordings of each exist at the sets' settings (Roar: 50 settings, all active).
 - Unverified in the fitted devices: the Compressor's peak level for out-of-phase sides and its
   Output with Dry/Wet below 100 %; whether the Saturator's Output comes before its output clip;
   EQ Eight's "Adaptive Q affects shelves" switch; Utility's Output below -17.5 dB.

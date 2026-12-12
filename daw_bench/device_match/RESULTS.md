@@ -58,6 +58,27 @@ Made by `python daw_bench/device_match/match.py`; the recordings themselves are 
 | 017 | a setting used 1 times in the saved sets (9928f403) | no stand-in yet | | |
 | 018 | a setting used 1 times in the saved sets (c989f48c) | no stand-in yet | | |
 
+## Drum Cell in sets: 3 of 3 takes scored, worst -32.3 dB, median -32.8 dB; they cover 4 of the 4 devices in the saved sets
+
+| Take | Changed from the device as loaded | Left over (dB) | Below 4 kHz (dB) | Peak (dBFS) |
+|---|---|---|---|---|
+| 000 | a setting used 2 times in the saved sets (899eef0f) | -32.3 | -33.3 | -0.4 |
+| 001 | a setting used 1 times in the saved sets (9ff5a238) | -32.8 | -33.0 | -8.2 |
+| 002 | a setting used 1 times in the saved sets (1a620312) | -32.8 | -33.0 | -8.2 |
+
+## Drum Cell shape: 7 of 8 takes scored, worst -30.1 dB, median -30.1 dB
+
+| Take | Changed from the device as loaded | Left over (dB) | Below 4 kHz (dB) | Peak (dBFS) |
+|---|---|---|---|---|
+| 000 | Voice_VelocityToVolume 0 | -30.1 | -30.6 | -4.4 |
+| 001 | Voice_VelocityToVolume 1 | -34.6 | -37.7 | 6.0 |
+| 002 | Voice_VelocityToVolume 0, Voice_Gain 0.5 | -30.1 | -30.6 | -10.4 |
+| 003 | Voice_VelocityToVolume 0, Volume -6 | -30.1 | -30.6 | -10.4 |
+| 004 | Voice_VelocityToVolume 0, Voice_PlaybackLength 1 | -30.1 | -30.6 | -4.4 |
+| 005 | Voice_VelocityToVolume 0, Voice_PlaybackLength 1, Voice_Envelope_Hold 0.05, Voice_Envelope_Decay 0.1 | -31.6 | -33.0 | -4.4 |
+| 006 | Voice_VelocityToVolume 0, Voice_PlaybackStart 0.1, Voice_PlaybackLength 0.5 | -30.3 | -30.4 | -11.5 |
+| 007 | Voice_VelocityToVolume 0, Voice_Envelope_Mode 1 | no stand-in yet | | |
+
 ## Ducker keyed: 13 of 36 takes scored, worst -15.5 dB, median -15.5 dB; they cover 118 of the 210 devices in the saved sets
 
 | Take | Changed from the device as loaded | Left over (dB) | Below 4 kHz (dB) | Peak (dBFS) |
@@ -388,6 +409,44 @@ Made by `python daw_bench/device_match/match.py`; the recordings themselves are 
 | 030 | a setting used 1 times in the saved sets (5ed5fa80) | -12.5 | -48.8 | -1.3 |
 | 031 | a setting used 1 times in the saved sets (e9139a37) | -17.4 | -55.3 | -10.3 |
 | 032 | a setting used 1 times in the saved sets (9eb3ecc1) | -51.9 | -51.7 | -52.8 |
+
+## Simpler in sets: 12 of 16 takes scored, worst -20.8 dB, median -39.9 dB; they cover 16 of the 25 devices in the saved sets
+
+| Take | Changed from the device as loaded | Left over (dB) | Below 4 kHz (dB) | Peak (dBFS) |
+|---|---|---|---|---|
+| 000 | a setting used 4 times in the saved sets (e2681744) | no stand-in yet | | |
+| 001 | a setting used 2 times in the saved sets (08df4676) | -39.9 | -48.1 | -5.9 |
+| 002 | a setting used 2 times in the saved sets (c89618a9) | -39.9 | -48.1 | -5.9 |
+| 003 | a setting used 2 times in the saved sets (7029ea71) | -38.8 | -47.2 | -4.2 |
+| 004 | a setting used 2 times in the saved sets (1f6c0fe1) | no stand-in yet | | |
+| 005 | a setting used 2 times in the saved sets (5ccb67f1) | -23.7 | -26.3 | -2.3 |
+| 006 | a setting used 2 times in the saved sets (e23f3b53) | no stand-in yet | | |
+| 007 | a setting used 1 times in the saved sets (763d496a) | -39.9 | -48.1 | -5.9 |
+| 008 | a setting used 1 times in the saved sets (6c1bb631) | -20.8 | -25.3 | -1.0 |
+| 009 | a setting used 1 times in the saved sets (ebe23925) | -39.9 | -48.1 | -5.9 |
+| 010 | a setting used 1 times in the saved sets (6732344d) | -39.9 | -48.1 | -5.9 |
+| 011 | a setting used 1 times in the saved sets (7fe317f8) | -39.9 | -48.1 | -5.9 |
+| 012 | a setting used 1 times in the saved sets (f02a7a56) | -25.3 | -27.8 | -7.3 |
+| 013 | a setting used 1 times in the saved sets (8b360930) | -39.9 | -48.1 | -5.9 |
+| 014 | a setting used 1 times in the saved sets (97efc31f) | -39.9 | -48.1 | -5.9 |
+| 015 | a setting used 1 times in the saved sets (86e93977) | no stand-in yet | | |
+
+## Simpler shape: 9 of 12 takes scored, worst -34.8 dB, median -38.2 dB
+
+| Take | Changed from the device as loaded | Left over (dB) | Below 4 kHz (dB) | Peak (dBFS) |
+|---|---|---|---|---|
+| 000 | VolumeAndPan/VolumeVelScale 0.1825 | -38.8 | -47.2 | -3.8 |
+| 001 | VolumeAndPan/VolumeVelScale 0.35 | -37.7 | -46.2 | -1.7 |
+| 002 | VolumeAndPan/VolumeVelScale 1 | -34.8 | -43.5 | 3.7 |
+| 003 | VolumeAndPan/Volume -12 | -39.9 | -48.1 | -17.9 |
+| 004 | VolumeAndPan/Volume 6 | -37.7 | -45.9 | -2.2 |
+| 005 | VolumeAndPan/OneShotEnvelope/FadeInTime 6.86 | -39.9 | -49.0 | -5.9 |
+| 006 | VolumeAndPan/OneShotEnvelope/FadeInTime 50 | -38.2 | -53.4 | -5.9 |
+| 007 | VolumeAndPan/OneShotEnvelope/FadeOutTime 50 | -39.9 | -48.1 | -5.9 |
+| 008 | Player/MultiSampleMap/SampleParts/MultiSamplePart/SampleStart 490 | -36.6 | -45.6 | -1.0 |
+| 009 | Globals/PlaybackMode 0 | no stand-in yet | | |
+| 010 | VolumeAndPan/OneShotEnvelope/SustainMode 1 | no stand-in yet | | |
+| 011 | Globals/PlaybackMode 0, VolumeAndPan/VolumeVelScale 0.35, VolumeAndPan/Volume -12 | no stand-in yet | | |
 
 ## Utility: 16 of 16 takes scored, worst -46.8 dB, median -138.9 dB
 

@@ -432,3 +432,52 @@ def test_a_keyed_compressor_follows_the_other_tracks_level(tmp_path):
     assert null_dbfs(ducked[at_rest], programme[at_rest]) < -80
     unkeyed = rendered(tmp_path, "unkeyed", lambda p: song(p, keyed=False))[:n, 0] - key_alone
     assert null_dbfs(unkeyed[at_rest], programme[at_rest]) > -60                      # on its own level it sits in the knee
+
+
+# ---- a stem keeps its keyed devices working, and a group is a stem with what is inside it ----
+def test_a_stem_job_brings_a_groups_tracks_and_the_tracks_that_key_them(tmp_path):
+    p = Project.new()
+    with p.transaction("test", "stem"):
+        key = p.add("track", id="k", name="Key", order=1.0, volume_db=-6.0, mute=True)
+        group = p.add("track", id="g", name="Group", type="group", order=2.0, volume_db=-3.0)
+        a = p.add("track", id="a", name="A", parent=group, order=3.0, volume_db=-2.0)
+        p.add("track", id="b", name="B", parent=group, order=4.0)
+        p.add("track", id="other", name="Other", order=5.0)
+        p.add("device", id="c", track=a, plugin={"format": "native", "kind": "compressor"}, params=COMP, sidechain=key)
+    job = rd.compile_job(p, tmp_path, 1.0, solo="g", prefader=True, keys=True)
+    tracks = job["project_tracks"]
+    assert [(t["kind"], t["parent"], t["prefader"], t["volume_db"], t["mute"]) for t in tracks] == [
+        ("audio", -1, False, -6.0, True),                                   # the key, as it is in the song (muted there)
+        ("group", -1, True, 0.0, False),                                    # the group, before its own fader
+        ("audio", 1, False, -2.0, False), ("audio", 1, False, 0.0, False)]  # what is inside it, with their faders
+    assert job["stem_tracks"] == [1, 2, 3] and tracks[2]["chain"] == [{"native": "compressor", "params": COMP, "sidechain": 0}]
+    alone = rd.compile_job(p, tmp_path, 1.0, solo="g", prefader=True)
+    assert len(alone["project_tracks"]) == 3 and alone["project_tracks"][1]["chain"] == []     # no key asked for: the device is left out
+    one = rd.compile_job(p, tmp_path, 1.0, solo="a", prefader=True, keys=True)
+    assert [(t["parent"], t["prefader"]) for t in one["project_tracks"]] == [(-1, False), (-1, True)] and one["stem_tracks"] == [1]
+    assert "stem_tracks" not in rd.compile_job(p, tmp_path, 1.0)
+
+
+@needs_engine
+def test_a_stem_is_the_track_as_its_key_moved_it_without_the_key(tmp_path):
+    programme, key = keyed_song(tmp_path)
+    p = Project.new(sample_rate=48000)
+    with p.transaction("test", "keyed stem"):
+        p.set("project", pan_law="0+3")
+        k = p.add("track", id="k", name="Key")
+        p.add("clip", track=k, start=0, length=6, type="audio", file="key.wav")
+        group = p.add("track", id="g", name="Bus", type="group", volume_db=-9.0)
+        pad = p.add("track", id="p", name="Pad", parent=group, volume_db=-6.0)
+        p.add("clip", track=pad, start=0, length=6, type="audio", file="programme.wav")
+        p.add("device", track=pad, plugin={"format": "native", "kind": "compressor"}, params=COMP, sidechain=k)
+    n = len(programme)
+    stem = rd.stem_audio(p, tmp_path, "p", tmp_path / "stem_p.wav", seconds=3.0)[0][:n, 0]
+    loud = (np.abs(key) > 0.1) & (np.abs(programme) > 0.02)
+    assert -11.0 < 20 * np.log10(np.median(stem[loud] / programme[loud])) < -8.0     # ducked by the key, before the pad's own fader
+    at_rest = slice(int(2.8 * 48000), int(2.9 * 48000))
+    assert null_dbfs(stem[at_rest], programme[at_rest]) < -80
+    spectrum = np.abs(np.fft.rfft(stem[:48000] * np.hanning(48000)))                 # 1 Hz bins
+    assert spectrum[100] < 1e-4 * spectrum[1000]                                    # none of the key's 100 Hz is left in it
+    bus = rd.stem_audio(p, tmp_path, "g", tmp_path / "stem_g.wav", seconds=3.0)[0][:n, 0]
+    assert null_dbfs(bus, stem * 10 ** (-6.0 / 20)) < -100                           # the group: the pad after its fader, before the group's
+

@@ -56,7 +56,7 @@ from typing import Any, Dict, Iterator, List, NamedTuple, Optional
 
 FORMAT = 1
 FILE = "project.jsonl"
-NATIVE_KINDS = ("passthrough", "utility", "eq", "compressor", "saturator", "ducker")     # the engine's own devices (daw_engine/devices.h)
+NATIVE_KINDS = ("passthrough", "utility", "eq", "compressor", "saturator", "ducker", "sampler")     # the engine's own devices (daw_engine/devices.h)
 KEYED_KINDS = ("compressor", "ducker")       # devices whose "sidechain" names the track that keys them (tapped after its fader)
 HISTORY = "history.jsonl"       # undo/redo stacks; local working state, safe to delete or gitignore
 HISTORY_LIMIT = 200

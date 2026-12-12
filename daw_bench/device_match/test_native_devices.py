@@ -242,3 +242,66 @@ def test_a_ducker_fires_on_every_hit_of_a_roll_but_not_within_its_lockout_or_und
     silent = g < 0.02
     fired = (np.nonzero(silent[1:] & ~silent[:-1])[0] + 1) / rate
     assert fired == pytest.approx(roll + [3.0, 4.5, 5.2, 5.35], abs=0.004)
+
+
+# ---- the sampler: an instrument played by notes ------------------------------------------
+def one_shot(tmp_path):
+    """A 0.2 s sample (a different decaying tone on each side) and its path."""
+    t = np.arange(int(0.2 * signals.RATE)) / signals.RATE
+    sample = np.stack([0.5 * np.sin(2 * np.pi * 220 * t) * np.exp(-t / 0.05), 0.4 * np.sin(2 * np.pi * 330 * t) * np.exp(-t / 0.05)], axis=1)
+    signals.write(tmp_path / "hit.wav", sample)
+    return sample, str(tmp_path / "hit.wav")
+
+
+def left_db(got, want):
+    return 20 * np.log10(np.sqrt(np.mean((got - want) ** 2)) / np.sqrt(np.mean(want ** 2)) + 1e-12)
+
+
+@needs_engine
+def test_a_sampler_plays_its_file_at_each_notes_pitch_and_velocity(tmp_path):
+    sample, file = one_shot(tmp_path)
+    n, beat = len(sample), signals.RATE // 2                                   # 120 BPM
+    notes = [(60, 1, 0.25, 100), (72, 3, 0.25, 100), (48, 5, 0.25, 100), (60, 7, 0.25, 40), (60, 9, 0.01, 100)]
+    out = match.through("sampler", {"file": file, "velocity_to_volume": 0.5, "gain_db": -3.0}, tmp_path, "notes", notes=notes)
+    level = 10 ** (-3.0 / 20) * 10 ** (0.4 * 0.5 * (100 - 70) / 20)            # 0.4 dB x the amount for each velocity step above 70
+    assert left_db(out[beat:beat + n], level * sample) < -100.0                # the file itself, both sides, from the note's own sample
+    assert np.max(np.abs(out[:beat])) == 0.0 and np.max(np.abs(out[beat + n:3 * beat])) == 0.0
+    assert left_db(out[3 * beat:3 * beat + n // 2], level * sample[::2]) < -100.0          # an octave up: twice as fast
+    assert left_db(out[5 * beat:5 * beat + 2 * n:2], level * sample) < -100.0              # an octave down: half as fast
+    assert left_db(out[7 * beat:7 * beat + n], 10 ** (-3.0 / 20) * 10 ** (0.4 * 0.5 * (40 - 70) / 20) * sample) < -100.0
+    assert left_db(out[9 * beat:9 * beat + n], level * sample) < -100.0        # a one-shot plays on after its key is let go
+
+
+@needs_engine
+def test_a_sampler_cuts_the_last_note_for_the_next_and_shapes_notes_as_set(tmp_path):
+    sample, file = one_shot(tmp_path)
+    n, beat, ms = len(sample), signals.RATE // 2, signals.RATE // 1000
+    out = match.through("sampler", {"file": file}, tmp_path, "cut", notes=[(60, 1, 0.25, 70), (60, 1.1, 0.25, 70)])
+    second = beat + beat // 10                                                 # 50 ms into the first note
+    assert left_db(out[beat:second], sample[:second - beat]) < -100.0          # the first plays until the second arrives
+    assert left_db(out[second + ms:second + ms + n], sample) < -100.0          # the second starts 1 ms late, alone by then
+    assert np.max(np.abs(out[second + ms - 2:second + ms])) < 0.02 * np.max(np.abs(sample))     # the first has faded out
+    both = match.through("sampler", {"file": file, "voices": 2}, tmp_path, "two", notes=[(60, 1, 0.25, 70), (60, 1.1, 0.25, 70)])
+    assert left_db(both[second:beat + n], sample[second - beat:] + sample[:n - (second - beat)]) < -100.0   # with a voice to spare, both sound
+
+    shaped = match.through("sampler", {"file": file, "start": 480, "end": 4800, "fade_in_ms": 10.0, "fade_out_ms": 20.0}, tmp_path,
+                           "shaped", notes=[(60, 1, 0.25, 70)])
+    piece = sample[480:4800].copy()
+    piece[:480] *= (np.arange(480) / 480)[:, None]                             # a straight fade in over 10 ms
+    piece[-960:] *= (np.arange(960, 0, -1) / 960)[:, None]                     # and out over the slice's last 20 ms
+    assert left_db(shaped[beat:beat + len(piece)], piece) < -80.0
+    assert np.max(np.abs(shaped[beat + len(piece):2 * beat])) == 0.0           # nothing after the slice's end
+
+    gated = match.through("sampler", {"file": file, "gate": True, "release_ms": 10.0}, tmp_path, "gated", notes=[(60, 1, 0.05, 70)])
+    off = beat + beat // 20                                                    # the key is let go 25 ms in
+    assert left_db(gated[beat:off - ms], sample[:off - ms - beat]) < -100.0
+    assert np.max(np.abs(gated[off + 20 * ms:off + 40 * ms])) < 1e-3 * np.max(np.abs(sample[off - beat + 20 * ms:off - beat + 40 * ms])) + 1e-6
+
+
+@needs_engine
+def test_a_sampler_with_a_file_that_is_not_audio_fails_the_render_and_one_with_no_file_is_left_out(tmp_path):
+    (tmp_path / "notes.txt").write_text("not audio")
+    with pytest.raises(RuntimeError, match="cannot read the audio file"):
+        match.through("sampler", {"file": str(tmp_path / "notes.txt")}, tmp_path, "bad", notes=[(60, 1, 0.25, 100)])
+    silent = match.through("sampler", {"file": str(tmp_path / "gone.wav")}, tmp_path, "gone", notes=[(60, 1, 0.25, 100)])
+    assert np.max(np.abs(silent)) == 0.0                                       # a sample that is gone: the track plays nothing

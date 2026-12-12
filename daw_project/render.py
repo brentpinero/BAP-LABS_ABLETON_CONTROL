@@ -84,7 +84,14 @@ def _chain(devices: list, directory: Path, automation=lambda device: {}, index: 
                 raise ProjectError(f"{device['id']}: no built-in device called {device['plugin'].get('kind')!r} (have {NATIVE_KINDS})")
             if device.get("state") or automation(device["id"]):
                 raise ProjectError(f"{device['id']}: built-in devices take params only (no preset file or automation yet)")
-            chain.append({"native": device["plugin"]["kind"], "params": device.get("params", {}),
+            params = device.get("params", {})
+            if device["plugin"]["kind"] == "sampler":                       # its audio file, like a clip's, is relative to the project
+                file = Path(str(params.get("file", "")))
+                file = file if file.is_absolute() else directory / file
+                if not file.is_file():                                      # an imported set may point at audio that is gone
+                    continue
+                params = {**params, "file": str(file)}
+            chain.append({"native": device["plugin"]["kind"], "params": params,
                           **({"sidechain": index[key]} if key else {})})
             continue
         slot = {k: v for k, v in device["plugin"].items() if k in PLUGIN_FIELDS}
@@ -111,12 +118,16 @@ def _plugin_failures(report: dict) -> int:
 
 
 def compile_job(project: Project, directory: str | Path, seconds: Optional[float] = None,
-                solo: Optional[str] = None, prefader: bool = False) -> dict:
+                solo: Optional[str] = None, prefader: bool = False, keys: bool = False) -> dict:
     """The engine job for a project. Times stay in beats; the engine applies the tempo.
-    `solo`: a track id; the job holds that track alone, outside its group and without sends or
-    the master chain (stem renders; pass `seconds` so every stem is as long as the mix).
+    `solo`: a track id; the job holds that track alone (a group: with everything inside it),
+    outside its group and without sends or the master chain (stem renders; pass `seconds` so
+    every stem is as long as the mix).
     `prefader` (with `solo`): the track's own fader, pan and the master volume are left out too,
-    so the audio can be put back on the track as a clip (freeze)."""
+    so the audio can be put back on the track as a clip (freeze).
+    `keys` (with `solo`): the tracks that key its devices come along, as they are in the song, so
+    those devices act as they do there. They sound in the render; `stem_tracks` in the job lists
+    the places of the solo track and what is inside it, the rest being those key tracks."""
     directory = Path(directory)
     head = project.get("project")
     # one pass over the document (already in file order), grouped by what each record belongs to
@@ -153,8 +164,8 @@ def compile_job(project: Project, directory: str | Path, seconds: Optional[float
     kept_groups = {g for t in all_tracks if t["id"] in soloed for g in ancestors(t)}
 
     def muted(track: dict) -> bool:
-        if solo is not None:
-            return False
+        if solo is not None:                               # a stem plays whether or not its track is muted
+            return track["id"] != solo and track.get("mute", False)
         if not soloed or track.get("type") == "return":
             return track.get("mute", False)
         return not (track["id"] in soloed or track["id"] in kept_groups or soloed.intersection(ancestors(track)))
@@ -170,7 +181,9 @@ def compile_job(project: Project, directory: str | Path, seconds: Optional[float
             yield track
             yield from group_first(track["id"])
 
-    emitted = [t for t in group_first() if solo is None or t["id"] == solo]
+    stem = {solo} | {t["id"] for t in all_tracks if solo in ancestors(t)} if solo is not None else set()
+    key_tracks = {d.get("sidechain") for t in stem for d in children.get(("device", t), [])} & set(by_id) if keys else set()
+    emitted = [t for t in group_first() if solo is None or t["id"] in stem | key_tracks]
     # Pan law (plan section 3): "-3" is the spec's -3 dB at centre; "0+3" is Live's, 0 dB at centre
     # and +3 dB hard-panned, which is the same curve with every track given the bus make-up.
     centre_unity, missing = head.get("pan_law", "-3") == "0+3", 0
@@ -199,15 +212,16 @@ def compile_job(project: Project, directory: str | Path, seconds: Optional[float
                 raise ProjectError(f"{clip['id']}: unknown clip type {clip['type']!r}")
             clips.append(out)
         parents, kind = ancestors(track), track.get("type", "audio")
+        prefader_here = prefader and track["id"] == solo
         tracks.append({"kind": kind, "mute": muted(track),
                        # a bus carries signal that is already panned, so it gets the pan law's
                        # centre loss back and is transparent at unity
-                       "makeup_db": BUS_MAKEUP_DB if (kind != "audio" or centre_unity) and not prefader else 0.0,
-                       "volume_db": 0.0 if prefader else track.get("volume_db", 0.0),
-                       "pan": 0.0 if prefader else track.get("pan", 0.0), "prefader": prefader,
-                       "parent": index[parents[0]] if parents and solo is None else -1,
+                       "makeup_db": BUS_MAKEUP_DB if (kind != "audio" or centre_unity) and not prefader_here else 0.0,
+                       "volume_db": 0.0 if prefader_here else track.get("volume_db", 0.0),
+                       "pan": 0.0 if prefader_here else track.get("pan", 0.0), "prefader": prefader_here,
+                       "parent": index[parents[0]] if parents and parents[0] in index else -1,
                        # fader and pan automation, unless the fader is left out (freeze)
-                       "automation": {} if prefader else curves(track["id"], in_db=("volume_db",)),
+                       "automation": {} if prefader_here else curves(track["id"], in_db=("volume_db",)),
                        "sends": [{"to": index[send["to"]], "level_db": send["level_db"],
                                   **({"automation": ramp} if (ramp := curves(send["id"], in_db=("level_db",)).get("level_db")) else {})}
                                  for send in children.get(("send", track["id"]), [])
@@ -219,6 +233,7 @@ def compile_job(project: Project, directory: str | Path, seconds: Optional[float
             "master_chain": [] if solo is not None else _chain(children.get(("device", "project"), []), directory, curves, index),
             "sample_rate": head.get("sample_rate", 48000), "tempo": head["tempo"],
             "seconds": seconds if seconds is not None else mix_seconds(project),
+            **({"stem_tracks": [index[t] for t in sorted(stem, key=index.get)]} if solo is not None else {}),
             "missing_audio_clips": missing, "project_tracks": tracks}
 
 
@@ -300,6 +315,38 @@ def freeze_audio(project: Project, directory: str | Path, track: str, timeout: f
         raise ProjectError(f"track {track} is silent: nothing to freeze")
     audio, sr = sf.read(out, dtype="float32", always_2d=True)
     return {"file": _store_audio(directory, audio, sr, f"freeze_{track}"), "seconds": len(audio) / sr}
+
+
+def stem_audio(project: Project, directory: str | Path, track: str, out_wav: str | Path, seconds: Optional[float] = None,
+               timeout: float = 600):
+    """A track (or a group with what is inside it) before its own fader, as freeze renders it,
+    but with the devices that are keyed from other tracks acting as they do in the song:
+    (audio, sample rate). The key tracks have to play for that, so the job is rendered a second
+    time with the stem's own tracks muted, and that is taken back out. Exact while the key
+    tracks play the same every time (audio and samples do; a synth with free-running parts
+    leaves a little of itself behind)."""
+    directory, out_wav = Path(directory), Path(out_wav)
+    out_wav.parent.mkdir(parents=True, exist_ok=True)
+    job = compile_job(project, directory, seconds, solo=track, prefader=True, keys=True)
+
+    def run(job: dict, out: Path):
+        out.unlink(missing_ok=True)
+        report = _run_engine("render", {**job, "output": str(out)}, out.with_suffix(".job.json"), timeout)
+        if "error" in report or _plugin_failures(report):
+            raise ProjectError(f"could not render track {track}: {report.get('error', 'plugin host errors')}")
+        if not out.exists():                               # all silence
+            return np.zeros((int(job["seconds"] * job["sample_rate"]), 2), dtype="float32")
+        return sf.read(out, dtype="float32", always_2d=True)[0]
+
+    audio = run(job, out_wav)
+    if len(job["stem_tracks"]) < len(job["project_tracks"]):               # key tracks came along: take them out
+        alone = {**job, "project_tracks": [{**t, "mute": t["mute"] or i in job["stem_tracks"]} for i, t in enumerate(job["project_tracks"])]}
+        keys = run(alone, out_wav.with_name(out_wav.stem + "_keys.wav"))
+        n = min(len(audio), len(keys))
+        audio = audio[:n] - keys[:n]
+    if not out_wav.exists() or len(job["stem_tracks"]) < len(job["project_tracks"]):   # a silent stem is a file too
+        sf.write(out_wav, audio, job["sample_rate"], subtype="FLOAT")
+    return audio, job["sample_rate"]
 
 
 def reverse_audio(directory: str | Path, file: str, offset_s: float, length_s: float) -> str:

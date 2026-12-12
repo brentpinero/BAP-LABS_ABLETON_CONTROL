@@ -2,7 +2,8 @@
     devices.h — the engine's own devices: effects that run inside the engine, with no plugin
     behind them. They exist so that sets using a DAW's stock devices sound right in the sandbox.
 
-      Dsp            one effect: built from {name: value} in real units, processes stereo in place
+      Dsp            one device: built from {name: value} in real units; an effect processes
+                     stereo in place, an instrument is told of each note and adds its sound
       NativeDevice   the one Tracktion plugin type that carries any of them (state: kind, params)
       make, problem  a device by the name of its kind; what is wrong with a kind or its params
 
@@ -10,6 +11,10 @@
       passthrough    leaves the audio alone (analysers, meters)
       utility        channel mode, polarity, width, mono, bass mono, balance, gain, DC filter, mute
       eq             up to any number of bands (cuts, shelves, bell, notch), output gain, gain scale
+      compressor     peak or RMS, knee, look-ahead, sidechain EQ, optionally keyed from another track
+      saturator      drive into one of six curves, DC filter, output clip
+      ducker         fades the track out around each hit of a key from another track
+      sampler        an instrument: plays one audio file from notes (one-shots and drum hits)
 
     Each is written from published filter maths and from measurements of audio in and out;
     daw_bench/device_match scores them against recordings of the devices they stand in for.
@@ -39,6 +44,11 @@ struct Dsp
     virtual void process (float* left, float* right, int n) = 0;
     // With a key from another track (a device that takes none just processes).
     virtual void processKeyed (float* left, float* right, const float*, const float*, int n)   { process (left, right, n); }
+    // An instrument adds its sound to silence; the host tells it of each note between stretches of process().
+    virtual bool instrument() const                 { return false; }
+    virtual void noteOn (int, int)                  {}
+    virtual void noteOff (int)                      {}
+    virtual void allNotesOff()                      {}
 };
 
 // Whether a device listens to a key from another track when it is given one.
@@ -542,8 +552,165 @@ struct Ducker : Dsp
 };
 
 //==============================================================================
+// Plays one audio file from notes: the stand-in for Live's Simpler (one-shot and classic modes)
+// and Drum Cell, read from recordings of both playing a note pattern.
+//   file                the audio file (absolute path); start, end: the slice of it in frames (end 0 = all)
+//   root, transpose     the note that plays it at its own speed, and semitones added to every note
+//   gain_db             level; velocity_to_volume (0..1) adds 0.4 dB x it for each velocity step above 70
+//   fade_in_ms          a straight fade in from each note's start
+//   fade_out_ms         a fade over the end of the slice; fade_out_curve "linear" or "cosine"
+//   hold_ms, decay_ms   Drum Cell's envelope: the level creeps from 0.915 to 1 over the hold, then
+//                       falls by 1/e every tenth of the decay (hold 0 = no such envelope)
+//   gate, release_ms    a note ends when its key is let go, dying away to -60 dB over the release
+//   voices              how many notes sound at once; one more fades the oldest out over 1 ms and
+//                       itself starts when that fade is done, 1 ms late (as Live's does)
+struct Sampler : Dsp
+{
+    Sampler (double rate, const juce::var& p)
+        : rate (rate), root (number (p, "root", 60.0)), transpose (number (p, "transpose", 0.0)),
+          gainDb (number (p, "gain_db", 0.0)), velocityToVolume (juce::jlimit (0.0, 1.0, number (p, "velocity_to_volume", 0.0))),
+          fadeIn (juce::jmax (0.0, number (p, "fade_in_ms", 0.0)) / 1000.0 * rate),
+          fadeOut (juce::jmax (0.0, number (p, "fade_out_ms", 0.0)) / 1000.0 * rate),
+          cosine (text (p, "fade_out_curve", "linear") == "cosine"),
+          hold (juce::jmax (0.0, number (p, "hold_ms", 0.0)) / 1000.0 * rate),
+          decay (juce::jmax (1.0, number (p, "decay_ms", 1000.0) / 10000.0 * rate)),
+          gate (flag (p, "gate", false)),
+          release (std::exp (-6.908 / juce::jmax (1.0, number (p, "release_ms", 50.0) / 1000.0 * rate))),
+          most (juce::jlimit (1, maxVoices - 8, (int) number (p, "voices", 1.0)))
+    {
+        juce::AudioFormatManager formats;
+        formats.registerBasicFormats();
+        const juce::String path = text (p, "file", "");
+        if (! juce::File::isAbsolutePath (path))
+            return;
+        if (auto reader = std::unique_ptr<juce::AudioFormatReader> (formats.createReaderFor (juce::File (path))))
+        {
+            const auto frames = (int) juce::jmin<juce::int64> (reader->lengthInSamples, 1 << 28);
+            first = juce::jlimit (0, frames, (int) number (p, "start", 0.0));
+            const int end = (int) number (p, "end", 0.0);
+            last = end > first ? juce::jmin (end, frames) : frames;
+            data.setSize (2, frames + 1);                    // one more, silent, so the last frame can be read between
+            data.clear();
+            reader->read (&data, 0, frames, 0, true, true);  // a mono file plays on both sides
+            speed = reader->sampleRate / rate;
+        }
+    }
+
+    bool loaded() const                                      { return data.getNumSamples() > 0; }
+    bool instrument() const override                         { return true; }
+
+    void noteOn (int pitch, int velocity) override
+    {
+        if (! loaded())
+            return;
+        int sounding = 0;
+        Voice* oldest = nullptr;
+        for (auto& v : voices)
+            if (v.on && v.cut >= 1.0)
+            {
+                ++sounding;
+                if (oldest == nullptr || v.age > oldest->age)
+                    oldest = &v;
+            }
+        const bool cuts = sounding >= most && oldest != nullptr;
+        if (cuts)
+            oldest->cut = 1.0 - 1.0 / (cutTime * rate);      // one more than there are voices: the oldest goes
+        Voice* free = nullptr;
+        for (auto& v : voices)
+            if (! v.on)                                      { free = &v; break; }
+        if (free == nullptr)
+            free = oldest != nullptr ? oldest : &voices[0];
+        *free = {};
+        free->on = true;
+        free->wait = cuts ? std::round (cutTime * rate) : 0.0;
+        free->pitch = pitch;
+        free->speed = std::pow (2.0, (pitch - root + transpose) / 12.0);
+        free->step = speed * free->speed;
+        free->gain = gainOf (gainDb + 0.4 * velocityToVolume * (velocity - 70));
+    }
+
+    void noteOff (int pitch) override
+    {
+        if (gate)
+            for (auto& v : voices)
+                if (v.on && v.pitch == pitch)
+                    v.released = true;
+    }
+
+    void allNotesOff() override
+    {
+        for (auto& v : voices)
+            v.on = false;
+    }
+
+    void process (float* left, float* right, int n) override
+    {
+        const float* in[2] = { data.getReadPointer (0), data.getReadPointer (1) };
+        for (auto& v : voices)
+        {
+            if (! v.on)
+                continue;
+            for (int i = 0; i < n; ++i)
+            {
+                if (v.wait >= 1.0)                                       { v.wait -= 1.0; continue; }
+                const double at = first + v.position;
+                const double left_ = ((double) last - at) / v.step;       // samples of output until the slice ends
+                if (left_ <= 0.0 || v.level < 1.0e-5)                    { v.on = false; break; }
+                double env = v.gain * v.level;
+                if (v.age < fadeIn)
+                    env *= v.age / fadeIn;
+                if (left_ < fadeOut)
+                    env *= cosine ? 0.5 - 0.5 * std::cos (pi * left_ / fadeOut) : left_ / fadeOut;
+                if (hold > 0.0)                                           // this envelope runs at the note's own speed
+                {
+                    const double shape = v.age * v.speed < hold ? 0.915 + 0.085 * v.age * v.speed / hold : std::exp (-(v.age * v.speed - hold) / decay);
+                    if (shape < 1.0e-4)                                  { v.on = false; break; }     // died away
+                    env *= shape;
+                }
+                const int k = (int) at;
+                const double f = at - k;
+                left[i] += (float) (env * (in[0][k] + f * (in[0][k + 1] - in[0][k])));
+                right[i] += (float) (env * (in[1][k] + f * (in[1][k + 1] - in[1][k])));
+                v.position += v.step;
+                v.age += 1.0;
+                if (v.released)
+                    v.level *= release;
+                if (v.cut < 1.0)
+                    v.level = juce::jmax (0.0, v.level - (1.0 - v.cut));
+            }
+        }
+    }
+
+private:
+    struct Voice
+    {
+        bool on = false, released = false;
+        int pitch = 0;
+        double position = 0.0, step = 1.0, speed = 1.0, gain = 1.0, age = 0.0, level = 1.0, cut = 1.0, wait = 0.0;
+    };
+
+    static constexpr double cutTime = 0.001;                 // seconds
+
+    static constexpr int maxVoices = 40;
+    const double rate, root, transpose, gainDb, velocityToVolume, fadeIn, fadeOut;
+    const bool cosine;
+    const double hold, decay;
+    const bool gate;
+    const double release;
+    const int most;
+    juce::AudioBuffer<float> data;
+    int first = 0, last = 0;
+    double speed = 1.0;
+    Voice voices[maxVoices];
+};
+
+// Whether a device makes its sound from notes instead of from audio coming in.
+inline bool playsNotes (const juce::String& kind)   { return kind == "sampler"; }
+
+//==============================================================================
 inline std::unique_ptr<Dsp> make (const juce::String& kind, double rate, const juce::var& params)
 {
+    if (kind == "sampler")      return std::make_unique<Sampler> (rate, params);
     if (kind == "ducker")       return std::make_unique<Ducker> (rate, params);
     if (kind == "saturator")    return std::make_unique<Saturator> (rate, params);
     if (kind == "compressor")   return std::make_unique<Compressor> (rate, params);
@@ -568,6 +735,8 @@ inline juce::String problem (const juce::String& kind, const juce::var& params)
     if (kind == "compressor")
         if (const auto bad = Compressor (48000.0, params).unknown; bad.isNotEmpty())
             return "compressor has no model or sidechain filter called " + bad;
+    if (kind == "sampler" && ! Sampler (48000.0, params).loaded())
+        return "sampler cannot read the audio file " + text (params, "file", "(none given)");
     if (kind == "utility" && Utility::modeOf (params) == Utility::Mode::unknown)
         return "utility has no channel mode " + text (params, "channel_mode", "");
     return {};
@@ -588,6 +757,11 @@ public:
     juce::String getPluginType() override                                { return xmlTypeName; }
     juce::String getSelectableDescription() override                     { return getName(); }
     BusLayout getBusses() const override                                 { return BusLayout::singlePassThrough(); }
+    // An instrument is fed the track's notes and needs no audio coming in.
+    bool instrument() const                                              { return playsNotes (state["kind"].toString()); }
+    bool takesMidiInput() override                                       { return instrument(); }
+    bool isSynth() override                                              { return instrument(); }
+    bool producesAudioWhenNoAudioInput() override                        { return instrument(); }
     // A device with a key has two more inputs, which Tracktion fills from the key's track.
     bool keyed() const                                                   { return getSidechainSourceID().isValid() && takesKey (state["kind"].toString()); }
     void getChannelNames (juce::StringArray* ins, juce::StringArray* outs) override
@@ -604,6 +778,7 @@ public:
     {
         dsp = make (state["kind"].toString(), info.sampleRate, juce::JSON::parse (state["params"].toString()));
         scratch.resize ((size_t) juce::jmax (1, info.blockSizeSamples));        // no allocation while playing
+        rate = info.sampleRate;
     }
 
     void deinitialise() override {}
@@ -615,6 +790,30 @@ public:
         auto& buffer = *fc.destBuffer;
         const int n = fc.bufferNumSamples;
         float* left = buffer.getWritePointer (0, fc.bufferStartSample);
+        if (dsp->instrument())
+        {
+            if ((size_t) n > scratch.size())
+                scratch.resize ((size_t) n);
+            float* right = buffer.getNumChannels() > 1 ? buffer.getWritePointer (1, fc.bufferStartSample) : scratch.data();
+            std::fill (left, left + n, 0.0f);
+            std::fill (right, right + n, 0.0f);
+            int done = 0;                                     // each note takes effect at its own sample of the block
+            if (auto* notes = fc.bufferForMidiMessages)
+            {
+                if (notes->isAllNotesOff)
+                    dsp->allNotesOff();
+                for (auto& m : *notes)
+                {
+                    // a note between two samples starts on the later one, as Live's does
+                    const int at = juce::jlimit (done, n, (int) std::ceil (m.getTimeStamp() * rate - 1.0e-4));
+                    dsp->process (left + done, right + done, at - done);
+                    done = at;
+                    if (m.isNoteOn())        dsp->noteOn (m.getNoteNumber(), m.getVelocity());
+                    else if (m.isNoteOff())  dsp->noteOff (m.getNoteNumber());
+                }
+            }
+            return dsp->process (left + done, right + done, n - done);
+        }
         if (buffer.getNumChannels() > 3 && keyed())
             return dsp->processKeyed (left, buffer.getWritePointer (1, fc.bufferStartSample), buffer.getReadPointer (2, fc.bufferStartSample),
                                       buffer.getReadPointer (3, fc.bufferStartSample), n);
@@ -629,6 +828,7 @@ public:
 private:
     std::unique_ptr<Dsp> dsp;
     std::vector<float> scratch;
+    double rate = 48000.0;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (NativeDevice)
 };

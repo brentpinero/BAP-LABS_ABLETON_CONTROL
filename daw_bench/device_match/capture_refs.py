@@ -131,6 +131,17 @@ DEVICES["Ducker keyed"] = {"device": "Max Audio Effect", "presets": "MxDeviceAud
 # built outside the repo from the owner's sets, so not committed): hits as close as a 16th note.
 DEVICES["Ducker real key"] = {**DEVICES["Ducker keyed"], "key": {"io": 1, "channel": "Post Mixer", "file": "real_key/key.wav"}}
 # What the ducker counts as a hit: match_signal.key_probe as the key, at the one setting used most.
+# One thing changed at a time on a sampler, to read its level, velocity, fade and slice rules.
+_CELL = {"Voice_VelocityToVolume": 0}
+DEVICES["Drum Cell shape"] = {"device": "Drum Cell", "presets": "DrumCell", "variants": [
+    _CELL, {"Voice_VelocityToVolume": 1}, {**_CELL, "Voice_Gain": 0.5}, {**_CELL, "Volume": -6},
+    {**_CELL, "Voice_PlaybackLength": 1}, {**_CELL, "Voice_PlaybackLength": 1, "Voice_Envelope_Hold": 0.05, "Voice_Envelope_Decay": 0.1},
+    {**_CELL, "Voice_PlaybackStart": 0.1, "Voice_PlaybackLength": 0.5}, {**_CELL, "Voice_Envelope_Mode": 1}]}
+_VEL, _VOL, _ONE = "VolumeAndPan/VolumeVelScale", "VolumeAndPan/Volume", "VolumeAndPan/OneShotEnvelope/"
+DEVICES["Simpler shape"] = {"device": "Simpler", "presets": "OriginalSimpler", "variants": [
+    {_VEL: 0.1825}, {_VEL: 0.35}, {_VEL: 1}, {_VOL: -12}, {_VOL: 6}, {_ONE + "FadeInTime": 6.86}, {_ONE + "FadeInTime": 50},
+    {_ONE + "FadeOutTime": 50}, {"Player/MultiSampleMap/SampleParts/MultiSamplePart/SampleStart": 490},
+    {"Globals/PlaybackMode": 0}, {_ONE + "SustainMode": 1}, {"Globals/PlaybackMode": 0, _VEL: 0.35, _VOL: -12}]}
 DEVICES["Ducker probe"] = {**DEVICES["Ducker keyed"], "limit": 1, "key": {"io": 1, "channel": "Post Mixer", "probe": True}}
 
 # Measured: the Colour stage is invisible while the curve is a straight line (it lifts before the
@@ -196,6 +207,19 @@ def _add_source(client, name: str, signal: Path, device: str | None) -> int:
     client.send("set_clip_warping", {"track_index": track, "clip_index": 0, "warping": False})
     if device:
         client.send("insert_device", {"track_index": track, "name": device})
+    return track
+
+
+INSTRUMENTS = ("OriginalSimpler", "DrumCell")              # preset classes that are played with notes, not fed audio
+
+
+def _add_notes(client, name: str) -> int:
+    """A MIDI track holding match_signal.midi_pattern from the start of the arrangement."""
+    track = int(client.send("create_track", {"kind": "midi", "index": -1, "name": name})["index"])
+    client.send("create_arrangement_clip", {"track_index": track, "start_time": 0.0, "length": signals.SECONDS * 2})
+    clip = client.send("get_arrangement_clips", {"track_index": track})["clips"][0]["index"]
+    client.send("add_notes_to_arrangement_clip", {"track_index": track, "clip_index": clip, "notes": [
+        {"pitch": p, "start_time": start, "duration": length, "velocity": v} for p, start, length, v in signals.midi_pattern()]})
     return track
 
 
@@ -281,7 +305,8 @@ def _record(client, device: str, spec: dict, signal: Path, out: Path, settings: 
         for n, setting in chunk:
             name = f"{TRACK_PREFIX}{n:03d}"
             preset = setting if "presets" in spec else None
-            track = _add_source(client, name, signal, None if preset else device)
+            track = (_add_notes(client, name) if spec.get("presets") in INSTRUMENTS
+                     else _add_source(client, name, signal, None if preset else device))
             if preset:
                 client.send("load_browser_item", {"track_index": track, "item_uri": preset["uri"]})
                 if not client.send("get_set_snapshot", {"params": "none", "clips": False, "first": track, "count": 1})["tracks"][0]["devices"]:

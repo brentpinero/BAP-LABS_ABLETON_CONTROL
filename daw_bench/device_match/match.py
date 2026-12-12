@@ -43,26 +43,34 @@ BEATS = signals.SECONDS * 2                      # at 120 BPM
 
 
 def through(kind: str | None, params: dict | None, workdir: str | Path, name: str = "out", chain=None,
-            source: str | Path | None = None, key: str | Path | None = None) -> np.ndarray:
+            source: str | Path | None = None, key: str | Path | None = None, notes: list | None = None,
+            rate: int | None = None) -> np.ndarray:
     """The test signal rendered through one built-in device (`kind` None: no device), or through
     `chain`, a list of device `plugin`/`params` fields. Unity gain apart from the devices.
     `source`: another recording to play instead of the signal, at its own sample rate.
     `key`: a recording on a second track that every device takes as its key; it is taken back out
-    of the result, so what returns is the first track alone, as the key moved it."""
+    of the result, so what returns is the first track alone, as the key moved it.
+    `notes`: [(pitch, start beat, length, velocity)] played into the devices in place of the
+    signal (an instrument), rendered at `rate`."""
     workdir = Path(workdir)
     workdir.mkdir(parents=True, exist_ok=True)
-    rate, seconds, file = signals.RATE, signals.SECONDS, "signal.wav"
+    rate, seconds, file = rate or signals.RATE, signals.SECONDS, "signal.wav"
     if source is not None:
         info = sf.info(str(source))
         rate, seconds, file = info.samplerate, info.frames / info.samplerate, f"source_{Path(source).parent.name}_{Path(source).name}"
         shutil.copy(source, workdir / file)                    # always: a re-recorded take keeps its name
-    elif not (workdir / file).exists():
+    elif notes is None and not (workdir / file).exists():
         signals.write(workdir / file)
     p = Project.new(tempo=120, sample_rate=rate)
     with p.transaction("device_match", name):
         p.set("project", pan_law="0+3")                      # a centred track passes at unity
         track = p.add("track", name="signal")
-        p.add("clip", track=track, start=0, length=seconds * 2, type="audio", file=file)
+        if notes is None:
+            p.add("clip", track=track, start=0, length=seconds * 2, type="audio", file=file)
+        else:
+            clip = p.add("clip", track=track, start=0, length=seconds * 2, type="midi")
+            for pitch, start, length, velocity in notes:
+                p.add("note", clip=clip, pitch=pitch, start=start, length=length, velocity=velocity)
         devices = chain if chain is not None else ([] if kind is None else
                                                     [{"plugin": {"format": "native", "kind": kind}, "params": params or {}}])
         keyed = {}
@@ -75,6 +83,8 @@ def through(kind: str | None, params: dict | None, workdir: str | Path, name: st
     r = rd.render_project(p, workdir, workdir / f"{name}.wav", seconds=seconds)
     if not r["ok"]:
         raise RuntimeError(r["error"])
+    if not r.get("output"):                                # the engine writes no file for a render that is all silence
+        return np.zeros((int(seconds * rate), 2))
     out = sf.read(r["output"], dtype="float64")[0]
     if key is not None:
         alone = sf.read(key, dtype="float64")[0]
@@ -217,7 +227,16 @@ def against_live(recorded: str, take: int, workdir: str | Path) -> dict:
         # the device stores its key track's name and re-routed itself to the scratch set's own track of that name, which is silent
         return {"take": take, "set": {}, "preset": meta.get("preset"), "left_db": None, "low_db": None, "peak_dbfs": None,
                 "why": "not keyed in the recording (it took a silent track of the stored name as its key)"}
-    clone = through(kind, params, workdir, f"{kind}_{take:03d}", source=dry, key=key)
+    if kind == "sampler":                                    # played with notes: lined up by the click of the dry track
+        zero = int(np.argmax(np.abs(sf.read(dry, dtype="float64")[0][:, 0]) > 0.05)) - int(signals.SECTIONS["click"][0] * rate)
+        played = through(kind, params, workdir, f"{kind}_{folder.name}_{take:03d}", notes=signals.midi_pattern(), rate=rate)
+        clone = np.zeros_like(live)
+        m = min(len(live) - zero, len(played))
+        clone[zero:zero + m] = played[:m]
+        # Live starts a note on a whole sample of its own clock: the nearest of a few either way
+        clone = min((np.roll(clone, k, axis=0) for k in range(-3, 4)), key=lambda c: float(np.sum((live - np.clip(c, -FULL_SCALE, FULL_SCALE)) ** 2)))
+    else:
+        clone = through(kind, params, workdir, f"{kind}_{take:03d}", source=dry, key=key)
     clone = np.clip(clone, -FULL_SCALE, FULL_SCALE)          # Live recorded to 24-bit files, which stop at full scale
     n, skip = min(len(live), len(clone)), rate // 2
     left = live[skip:n] - clone[skip:n]
@@ -229,7 +248,8 @@ def against_live(recorded: str, take: int, workdir: str | Path) -> dict:
 
 
 SCORED = ("Utility", "Utility bass mono", "EQ Eight", "EQ Eight bands", "Compressor", "Utility in sets", "EQ Eight in sets",
-          "Compressor in sets", "Saturator", "Saturator in sets", "Saturator curves", "Ducker keyed", "Ducker real key")
+          "Compressor in sets", "Saturator", "Saturator in sets", "Saturator curves", "Ducker keyed", "Ducker real key",
+          "Drum Cell in sets", "Drum Cell shape", "Simpler in sets", "Simpler shape")
 LOW = 4000.0                                                 # Hz; below it Live's oversampled devices add no delay
 
 

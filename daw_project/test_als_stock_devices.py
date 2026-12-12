@@ -162,3 +162,64 @@ def test_a_ducker_passes_audio_with_no_key_and_takes_its_key_from_a_tracks_outpu
     assert als_import.stand_in(ducker("AudioIn/Track.12/PostFxOut"), name) is None           # another tap: not recorded
     assert als_import.stand_in(ducker("AudioIn/Track.12/TrackOut", Curve=0.5), name) is None   # another release curve: not recorded
     assert als_import.stand_in(ducker("AudioIn/None"), "Some Other Device.amxd") is None
+
+
+# ---- Simpler and Drum Cell become the engine's sampler ------------------------------------
+def simpler(file, frames=8153, mode=1, **changes) -> ET.Element:
+    one = {"FadeInTime": 0, "SustainMode": 0, "FadeOutTime": 0.1, **{k: v for k, v in changes.items() if k in ("FadeInTime", "SustainMode", "FadeOutTime")}}
+    part = (f'<MultiSamplePart><RootKey Value="60"/><Volume Value="{changes.get("part_volume", 1)}"/><Panorama Value="0"/>'
+            f'<SampleStart Value="{changes.get("start", 0)}"/><SampleEnd Value="{frames - 1}"/>'
+            f'<SampleWarpProperties><IsWarped Value="false"/></SampleWarpProperties>'
+            f'<SampleRef><FileRef><Path Value="{file}"/></FileRef><DefaultDuration Value="{frames}"/></SampleRef></MultiSamplePart>')
+    return ET.fromstring(
+        f'<OriginalSimpler><Player><MultiSampleMap><SampleParts>{part * changes.get("parts", 1)}</SampleParts></MultiSampleMap></Player>'
+        f'<Globals><PlaybackMode Value="{mode}"/></Globals><Filter>{manual("IsOn", changes.get("filter", "false"))}</Filter>'
+        f'<Pitch>{manual("TransposeKey", changes.get("transpose", 0))}{manual("TransposeFine", 0)}<Envelope>{manual("IsOn", "false")}</Envelope></Pitch>'
+        f'<VolumeAndPan>{manual("Volume", changes.get("volume", 0))}{manual("VolumeVelScale", changes.get("vel", 0))}{manual("Panorama", 0)}'
+        f'<OneShotEnvelope>{"".join(manual(k, v) for k, v in one.items())}</OneShotEnvelope></VolumeAndPan></OriginalSimpler>')
+
+
+def drum_cell(file, frames=20000, **changes) -> ET.Element:
+    fields = {"Voice_Transpose": 0, "Voice_Detune": 0, "Voice_VelocityToVolume": 0.35, "Voice_Filter_On": "true", "Voice_Filter_Frequency": 22000,
+              "Voice_Envelope_Attack": 0.0001, "Voice_Envelope_Hold": 0.3, "Voice_Envelope_Decay": 1, "Voice_Envelope_Mode": 0,
+              "Voice_PlaybackStart": 0, "Voice_PlaybackLength": 0.5, "Volume": 0, "Effect_On": "true", "Effect_StretchFactor": 1,
+              "Effect_PunchAmount": 0, **changes}
+    return ET.fromstring(f'<DrumCell><UserSample><Value><SampleRef><FileRef><Path Value="{file}"/></FileRef><DefaultDuration Value="{frames}"/>'
+                         f'</SampleRef></Value></UserSample><Voice_Gain Value="0.5"/>{"".join(manual(k, v) for k, v in fields.items())}</DrumCell>')
+
+
+def test_a_one_shot_simpler_and_a_drum_cell_become_the_sampler_with_their_sample_and_settings(tmp_path):
+    file = tmp_path / "kick.wav"
+    file.write_bytes(b"RIFF")                                               # only has to be there
+    found = als_import.stand_in(simpler(file, vel=0.35, volume=-12, start=49, FadeInTime=6.86, transpose=-2), "OriginalSimpler")
+    assert found["kind"] == "sampler"
+    assert found["params"] == pytest.approx({"file": str(file), "root": 60, "start": 49, "end": 8153, "transpose": -2.0, "gain_db": -12.0,
+                                             "velocity_to_volume": 0.35, "fade_in_ms": 6.86, "fade_out_ms": 0.1, "voices": 1})
+    for other in (simpler(file, mode=0), simpler(file, mode=2), simpler(file, filter="true"), simpler(file, SustainMode=1),
+                  simpler(file, parts=2), simpler(tmp_path / "gone.wav"), simpler(file, parts=0)):
+        assert als_import.stand_in(other, "OriginalSimpler") is None          # classic, slicing, filtered, gated, several samples, none
+
+    cell = als_import.stand_in(drum_cell(file), "DrumCell")
+    assert cell["kind"] == "sampler"
+    assert cell["params"] == pytest.approx({"file": str(file), "root": 60, "start": 0, "end": 10000, "transpose": 0.0, "gain_db": -6.0206,
+                                            "velocity_to_volume": 0.35, "fade_in_ms": 0.1, "hold_ms": 300.0, "decay_ms": 1000.0,
+                                            "fade_out_ms": 10.0, "fade_out_curve": "cosine", "voices": 1}, abs=1e-3)
+    whole = als_import.stand_in(drum_cell(file, Voice_PlaybackStart=0.25, Voice_PlaybackLength=1), "DrumCell")["params"]
+    assert (whole["start"], whole["end"], whole["fade_out_ms"]) == (5000, 20000, 0.0)      # to the sample's own end: no fade added
+    for other in (drum_cell(file, Voice_Envelope_Mode=1), drum_cell(file, Voice_Filter_Frequency=800), drum_cell(file, Effect_PunchAmount=0.5),
+                  drum_cell(file, Effect_StretchFactor=2), drum_cell(tmp_path / "gone.wav")):
+        assert als_import.stand_in(other, "DrumCell") is None
+
+
+def test_a_samplers_file_is_found_from_the_project_and_one_that_is_gone_is_left_out(tmp_path):
+    (tmp_path / "audio").mkdir()
+    (tmp_path / "audio" / "kick.wav").write_bytes(b"RIFF")
+    p = Project.new()
+    with p.transaction("test", "sampler"):
+        track = p.add("track", id="d", name="Drums")
+        p.add("device", id="s", track=track, plugin={"format": "native", "kind": "sampler"}, params={"file": "audio/kick.wav", "root": 60})
+    assert rd.compile_job(p, tmp_path)["project_tracks"][0]["chain"] == [
+        {"native": "sampler", "params": {"file": str(tmp_path / "audio" / "kick.wav"), "root": 60}}]
+    with p.transaction("test", "gone"):
+        p.set("s", params={"file": "audio/gone.wav"})
+    assert rd.compile_job(p, tmp_path)["project_tracks"][0]["chain"] == []

@@ -177,6 +177,50 @@ def key() -> np.ndarray:
     return np.stack([out, out], axis=1)
 
 
+# A key that asks a triggered device what it counts as a hit. One event every 1.1 s from 1 s on:
+# (what, value). A "hit" is 5 ms of 1 kHz at -6 dBFS unless said otherwise.
+PROBE_EVENTS = (
+    [("pair_gap_ms", g) for g in (20, 40, 60, 80, 100, 130, 160, 200, 300)]       # two equal hits, this far apart
+    + [("second_db", d) for d in (-20, -12, -6, 6)]                                 # a second hit 150 ms on, this much louder
+    + [("level_db", d) for d in (-36, -42, -48, -54, -60, -70)]                     # one hit at this level
+    + [("over_bed_db", d) for d in (3, 6, 12, 20)]                                  # a hit this far above a 1 kHz bed at -26 dBFS that started 400 ms before
+    + [("fade_in_ms", f) for f in (5, 20, 50, 100, 200)]                            # a 400 ms tone at -6 dBFS that fades in over this long
+)
+PROBE_STEP = 1.1
+
+
+def key_probe() -> np.ndarray:
+    out = np.zeros(int(SECONDS * RATE))
+
+    def tone(seconds: float, level_db: float) -> np.ndarray:
+        t = np.arange(int(round(seconds * RATE))) / RATE
+        return 10 ** (level_db / 20) * np.sin(2 * np.pi * 1000.0 * t)
+
+    def put(at: float, x: np.ndarray) -> None:
+        out[int(round(at * RATE)):int(round(at * RATE)) + len(x)] += x
+
+    for n, (what, value) in enumerate(PROBE_EVENTS):
+        at = 1.0 + PROBE_STEP * n
+        if what == "pair_gap_ms":
+            put(at, tone(0.005, -6.0))
+            put(at + value / 1000.0, tone(0.005, -6.0))
+        elif what == "second_db":
+            put(at, tone(0.005, -12.0))
+            put(at + 0.150, tone(0.005, -12.0 + value))
+        elif what == "level_db":
+            put(at, tone(0.005, value))
+        elif what == "over_bed_db":
+            put(at - 0.4, tone(0.8, -26.0))
+            put(at, tone(0.005, -26.0 + value) * (10 ** (value / 20) - 1) / 10 ** (value / 20))   # bed + this = `value` above the bed
+        else:
+            x = tone(0.4, -6.0)
+            ramp = int(value / 1000.0 * RATE)
+            x[:ramp] *= np.linspace(0.0, 1.0, ramp)
+            put(at, x)
+    assert 1.0 + PROBE_STEP * len(PROBE_EVENTS) < SECONDS
+    return np.stack([out, out], axis=1)
+
+
 def cut(audio: np.ndarray, name: str, rate: int = RATE) -> np.ndarray:
     """The named section of a recording that starts where the signal starts."""
     start, end = SECTIONS[name]

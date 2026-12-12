@@ -229,7 +229,7 @@ def against_live(recorded: str, take: int, workdir: str | Path) -> dict:
 
 
 SCORED = ("Utility", "Utility bass mono", "EQ Eight", "EQ Eight bands", "Compressor", "Utility in sets", "EQ Eight in sets",
-          "Compressor in sets", "Saturator", "Saturator in sets", "Saturator curves", "Ducker keyed")
+          "Compressor in sets", "Saturator", "Saturator in sets", "Saturator curves", "Ducker keyed", "Ducker real key")
 LOW = 4000.0                                                 # Hz; below it Live's oversampled devices add no delay
 
 

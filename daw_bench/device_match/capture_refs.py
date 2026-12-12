@@ -127,6 +127,11 @@ DEVICES.update({
 # whose file mentions the text (one Max for Live device among several).
 DEVICES["Ducker keyed"] = {"device": "Max Audio Effect", "presets": "MxDeviceAudioEffect", "contains": "GMaudio-Ducker",
                            "key": {"io": 1, "channel": "Post Mixer"}}
+# The same with a key made of a saved set's own kick pattern and snare track (refs/real_key/key.wav,
+# built outside the repo from the owner's sets, so not committed): hits as close as a 16th note.
+DEVICES["Ducker real key"] = {**DEVICES["Ducker keyed"], "key": {"io": 1, "channel": "Post Mixer", "file": "real_key/key.wav"}}
+# What the ducker counts as a hit: match_signal.key_probe as the key, at the one setting used most.
+DEVICES["Ducker probe"] = {**DEVICES["Ducker keyed"], "limit": 1, "key": {"io": 1, "channel": "Post Mixer", "probe": True}}
 
 # Measured: the Colour stage is invisible while the curve is a straight line (it lifts before the
 # curve and takes the same lift out after). So its shape is read through Soft Sine, where the
@@ -229,7 +234,7 @@ def capture_device(client, device: str, spec: dict, signal: Path, out: Path, log
         if "contains" in spec:
             written = [e for e in json.loads((REFS / "set_presets.json").read_text()) if e["class"] == spec["presets"]
                        and spec["contains"].encode() in gzip.open(REFS / "set_presets" / e["file"]).read()]
-        settings, missing = preset_takes(client, spec["presets"], written), []
+        settings, missing = preset_takes(client, spec["presets"], written)[:spec.get("limit")], []
         log(f"[{time.strftime('%H:%M:%S')}] {device}: {len(settings)} settings from "
             + ("presets written here" if "variants" in spec else "saved sets"))
     else:
@@ -241,9 +246,31 @@ def capture_device(client, device: str, spec: dict, signal: Path, out: Path, log
         settings, missing = settings_for(described["params"], spec)
         log(f"[{time.strftime('%H:%M:%S')}] {device}: {len(described['params'])} parameters, {len(settings)} settings"
             + (f", not in this Live: {missing}" if missing else ""))
-    done, keyed = 0, spec.get("key")
+    keyed = spec.get("key")
+    renamed = []
     if keyed:
-        signal, key_file = signals.write(REFS / "steady_signal.wav", signals.steady()), signals.write(REFS / "key_signal.wav", signals.key())
+        signal = signals.write(REFS / "steady_signal.wav", signals.steady())
+        key_file = (REFS / keyed["file"] if "file" in keyed else signals.write(REFS / "key_probe.wav", signals.key_probe()) if keyed.get("probe")
+                    else signals.write(REFS / "key_signal.wav", signals.key()))
+        if not key_file.exists():
+            raise RuntimeError(f"{key_file} is not there (a key built from the owner's sets; see DEVICES)")
+        # the ducker stores its key track's name and takes a track of that name as its key when it
+        # loads; the scratch set's own tracks are renamed while recording so it finds none
+        for t in client.send("get_set_snapshot", {"params": "none", "clips": False})["tracks"]:
+            if not t["name"].startswith(TRACK_PREFIX):
+                client.send("set_track_name", {"track_index": t["index"], "name": "~" + t["name"]})
+                renamed.append((t["index"], t["name"]))
+    try:
+        return _record(client, device, spec, signal, out, settings, missing, keyed, key_file if keyed else None, log)
+    finally:
+        for index, name in renamed:                          # our tracks are added after these and deleted again: the places hold
+            client.send("set_track_name", {"track_index": index, "name": name})
+
+
+def _record(client, device: str, spec: dict, signal: Path, out: Path, settings: list, missing: list, keyed, key_file, log) -> dict:
+    from stem_ablation import capture_batch
+
+    done = 0
     for first in range(0, len(settings), PER_PASS):
         chunk = list(enumerate(settings))[first:first + PER_PASS]
         specs = [(SimpleNamespace(kind="regular", name=TRACK_PREFIX + "dry"), out / f"dry_{first // PER_PASS:02d}.wav")]

@@ -471,11 +471,14 @@ struct Saturator : Dsp
 // same), fades the track to silence over the 10 ms before the hit, holds it there for `hold_ms`,
 // and lets it back over `release_ms` along x - 0.05 sin(2 pi x). The gain is within 0.04 of
 // Live's through one hit. With no key routed Live's device passes audio.
-// What counts as a hit is not known and is modelled as a rise: the key's peak level (falling
-// with a 20 ms time constant) going above twice its own 100 ms average. That gives one hit per
-// kick, burst or click, as Live does. On a key that stays loud Live hits again and this does not:
-// Live re-triggers 140 to 170 ms into most bursts of noise, once 322 ms into a held 1 kHz tone,
-// and at the end of a held 60 Hz tone.
+// What counts as a hit, from a probe key (2026-12-12): the key's peak level (instant up, falling
+// with a 104 ms time constant, about 83 dB a second) rising more than -34 dBFS above its own
+// 104 ms average, and no hit in the 86 ms before. So a first hit needs -34 dBFS, a hit soon after
+// another must beat what is left of the last one, and a second equal hit is ignored until 86 ms
+// have passed. On a saved set's own kick pattern (hits down to 105 ms apart, ringing into each
+// other) and snare track this finds all 78 of Live's hits and no others. Not right yet on keys
+// that are not hits: bursts of noise (Live fires again 140 to 170 ms in) and a held 60 Hz tone
+// (Live fires once more, at its end; this fires a few times near its start).
 struct Ducker : Dsp
 {
     Ducker (double rate, const juce::var& p)
@@ -483,8 +486,9 @@ struct Ducker : Dsp
           hold (juce::jmax (0.0, number (p, "hold_ms", 40.0)) * rate / 1000.0),
           release (juce::jmax (1.0, number (p, "release_ms", 125.0)) * rate / 1000.0),
           amount (juce::jlimit (0.0, 1.0, number (p, "amount", 1.0))),
-          decay (std::exp (-1.0 / (0.020 * rate))),
-          slow (1.0 - std::exp (-1.0 / (0.100 * rate)))
+          decay (std::exp (-1.0 / (0.104 * rate))),
+          slow (1.0 - std::exp (-1.0 / (0.104 * rate))),
+          lockout (0.086 * rate)
     {
         held[0].assign ((size_t) look + 1, 0.0f);
         held[1].assign ((size_t) look + 1, 0.0f);
@@ -510,14 +514,13 @@ struct Ducker : Dsp
             const double key = keyLeft != nullptr ? juce::jmax (std::abs ((double) keyLeft[i]), std::abs ((double) keyRight[i])) : 0.0;
             level = juce::jmax (key, level * decay);
             average += slow * (level - average);
-            if (level < 1.2 * average)
-                armed = true;
-            else if (armed && level > 2.0 * average + 0.003)
+            const bool over = level - average > 0.02;         // -34 dBFS
+            if (over && ! wasOver && since >= lockout)
             {
-                armed = false;
                 before = since;                               // the hit before this one may still be letting go
                 since = 0.0;
             }
+            wasOver = over;
             const double gain = 1.0 - amount * (1.0 - juce::jmin (shape (since), shape (before)));
             since = juce::jmin (since + 1.0, 1.0e12);
             before = juce::jmin (before + 1.0, 1.0e12);
@@ -531,9 +534,9 @@ struct Ducker : Dsp
     }
 
     const int look;
-    const double hold, release, amount, decay, slow;
+    const double hold, release, amount, decay, slow, lockout;
     double level = 0.0, average = 0.0, since = 1.0e12, before = 1.0e12;
-    bool armed = true;
+    bool wasOver = false;
     std::vector<float> held[2];
     size_t at = 0;
 };

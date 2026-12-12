@@ -208,3 +208,37 @@ def test_a_ducker_fades_out_ahead_of_each_hit_of_its_key_holds_and_lets_go(tmp_p
     half = gain({"hold_ms": 40.0, "release_ms": 125.0, "amount": 0.5})
     assert at(half, 1.020) == pytest.approx(0.5, abs=0.01)
     assert np.max(np.abs(gain({"hold_ms": 40.0}, keyed=False)[rate // 10:-rate // 10] - 1.0)) < 1e-3   # no key: it passes the audio
+
+
+@needs_engine
+def test_a_ducker_fires_on_every_hit_of_a_roll_but_not_within_its_lockout_or_under_its_threshold(tmp_path):
+    """The trigger rule read from Live with a probe key: hits ringing into each other 105 ms apart
+    all fire; a second hit 60 ms on does not; a hit under -34 dBFS does not; soon after a hit, a
+    quieter one must beat what is left of it."""
+    from scipy.signal import hilbert
+    rate, t = signals.RATE, np.arange(signals.RATE * 6) / signals.RATE
+    programme = 0.25 * np.sin(2 * np.pi * 1000 * t)
+    key = np.zeros_like(t)
+    tail = t[:int(0.4 * rate)]
+    kick = 0.4 * np.sin(2 * np.pi * 55 * tail) * np.exp(-tail / 0.12)          # rings well past the next hit
+    kick[:48] += 0.2 * np.hanning(48)                                           # with a click on its front
+    roll = [1.0 + 0.105 * n for n in range(6)]
+    for at in roll:
+        key[int(at * rate):int(at * rate) + len(kick)] += kick
+
+    def hit(at, db):
+        n = rate // 200
+        key[int(at * rate):int(at * rate) + n] += 10 ** (db / 20) * np.sin(2 * np.pi * 1000 * t[:n])
+
+    hit(3.0, -6), hit(3.06, -6)                                                 # the second is inside the lockout
+    hit(4.0, -40)                                                               # under the threshold
+    hit(4.5, -12), hit(4.65, -26)                                               # too quiet so soon after the last
+    hit(5.2, -12), hit(5.35, -16)                                               # loud enough
+    for name, x in (("programme", programme), ("key", key)):
+        signals.write(tmp_path / f"{name}.wav", np.stack([x, x], axis=1))
+    out = match.through("ducker", {"hold_ms": 40.0, "release_ms": 125.0}, tmp_path, "roll", source=tmp_path / "programme.wav",
+                        key=tmp_path / "key.wav")[:len(t), 0]
+    g = np.abs(hilbert(out)) / np.abs(hilbert(programme))
+    silent = g < 0.02
+    fired = (np.nonzero(silent[1:] & ~silent[:-1])[0] + 1) / rate
+    assert fired == pytest.approx(roll + [3.0, 4.5, 5.2, 5.35], abs=0.004)

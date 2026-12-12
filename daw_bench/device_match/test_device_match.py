@@ -157,3 +157,18 @@ def test_the_key_and_the_steady_programme_line_up():
     peaks = [np.max(np.abs(key[at + int(0.5 * n * signals.RATE):][:int(0.1 * signals.RATE), 0])) for n in range(len(signals.KEY_LEVELS_DB))]
     assert np.allclose([20 * np.log10(p) for p in peaks], signals.KEY_LEVELS_DB, atol=0.05)          # the stepped bursts
     assert not np.any(key[int(20.0 * signals.RATE):int(20.5 * signals.RATE), 0])                  # silence to release into
+
+
+def test_the_trigger_probe_puts_each_event_where_its_table_says():
+    probe = signals.key_probe()
+    assert probe.shape == (int(signals.SECONDS * signals.RATE), 2) and np.max(np.abs(probe)) <= 1.0
+    for n, (what, value) in enumerate(signals.PROBE_EVENTS):
+        at = int(round((1.0 + signals.PROBE_STEP * n) * signals.RATE))
+        before = probe[at - int(0.45 * signals.RATE):at - 1, 0]
+        assert np.max(np.abs(probe[at:at + 480, 0])) > 0                       # something starts here
+        if what == "over_bed_db":
+            assert np.max(np.abs(before[-9600:])) == pytest.approx(10 ** (-26 / 20), rel=0.01)   # the bed is already running
+        else:
+            assert np.max(np.abs(before)) == 0.0                                # out of silence
+        if what == "level_db":
+            assert np.max(np.abs(probe[at:at + 480, 0])) == pytest.approx(10 ** (value / 20), rel=0.01)

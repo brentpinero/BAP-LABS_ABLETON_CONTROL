@@ -40,7 +40,7 @@ Fitted to recordings of Live 12.4.16 at 44.1 kHz (`RESULTS.md` has every take):
 | EQ Eight (stereo mode) | 74 swept takes null at -92 dB or better. The sets' own settings: 73 of 75 at -116 dB or better; the other two use the oversampled mode, which is not copied (-28 and -45 dB) | 166 of 225 play; mid/side mode (22) and Live 8 shelf scaling (14) do not |
 | Compressor (peak and RMS, Log envelope) | 21 swept takes null at -46 dB or better (median -70); the sets' settings, imported as a set would be, at -89 dB or better | 345 of 356; the other 11 are keyed from another track |
 | Saturator (Analog Clip, Soft Sine, Medium Curve, Hard Curve, Sinoid Fold, Digital Clip) | With Live's oversampling off: -46 to -115 dB (Hard Curve -109 or better, Analog Clip -61 or better up to 25 dB of drive). With it on: about -50 dB below 4 kHz, -12 dB over the whole band, because Live delays the top octave by up to 1.8 samples | 113 of 157; the rest have a Colour amount set |
-| GMaudio Ducker (Max for Live) | With no key routed it passes the audio (75 recorded settings, -130 dB or exact). Keyed (13 recordings at the sets' settings, a 1 kHz tone ducked by a test key): -39 dB on kick-like hits and short bursts, -42 dB on single-sample clicks; -16 dB on held tones and -5 dB on 250 ms bursts of noise, where Live triggers again and the stand-in does not | 296 of 300 (122 with no key, 174 keyed from a track's output); the other 4 sit inside racks with parallel chains, which are not imported yet |
+| GMaudio Ducker (Max for Live) | With no key routed it passes the audio (75 recorded settings, -130 dB or exact). Keyed, a 1 kHz tone ducked by a saved set's own kick pattern and snare track (13 recordings at the sets' settings): -32 dB, with all 78 of Live's hits found and no others. Not right on keys that are not hits (bursts of noise, a held 60 Hz tone) | 296 of 300 (122 with no key, 174 keyed from a track's output); the other 4 sit inside racks with parallel chains, which are not imported yet |
 | Meters | Pass the audio through | 20 |
 
 **979 of the 1,591 devices the engine could not play now play** (279 before fitting; the cut line is 1,352).
@@ -56,15 +56,31 @@ What the recordings showed that the plan did not expect:
   whatever its level from 0 to -30 dBFS, fades the track to silence over the 10 ms before the hit,
   holds for Hold, and lets go over Release along x - 0.05 sin(2 pi x). All its settings in the
   sets are Amount 100 %, Hold 40 ms, Curve 0; Release is 125 ms on all but two.
-- What Live's ducker counts as a hit is not found. One hit per kick, burst or click is right. On a
-  key that stays loud Live hits again: 140 to 170 ms into most 250 ms bursts of noise, once 322 ms
-  into a held 1 kHz tone, at the end of a held 60 Hz tone. No fast-against-slow envelope rule
-  reproduces those (35 of 41 hits at best), so a long noisy key (a snare with a long tail) may
-  duck once in the engine where Live ducks twice.
-- The ducker stores its key track's name and routes itself to a track of that name when loaded:
-  23 of the 36 recorded settings took the scratch set's own (silent) "Kick" or "Snare" track as
-  their key instead of the test key, so they recorded as unity. Their knob values are the same as
-  the 13 that were scored.
+- The ducker is a trigger, and the first test key did not test that: its hits were synthetic and
+  never closer than 500 ms. In the sets, a tenth of the gaps between key hits are under 175 ms
+  (the ducker's whole cycle), down to 16th notes 96 to 105 ms apart. Recorded again with a real
+  key ("Ducker real key": one set's kick pattern playing its own sample, and its audio snare
+  track), Live fired on all 62 kicks, including a roll of hits ringing into each other, where the
+  first stand-in fired on 40.
+- The trigger rule was then read with a probe key ("Ducker probe", `match_signal.key_probe`):
+  a hit needs -30 dBFS (-36 does not fire; a slow fade-in fires as it passes about -33); a second
+  equal hit is ignored for 80 ms and fires from 100 ms; 150 ms after a -12 dBFS hit a -24 dBFS
+  one is ignored and a -18 dBFS one fires; a held tone fires a second time, later the louder it is
+  (86 ms at -26 dBFS, about 325 ms at -6 dBFS). One rule gives all of those: the key's peak level,
+  falling at about 83 dB a second, rising more than -34 dBFS above its own 104 ms average, with
+  an 86 ms lockout. It finds 78 of 78 hits on the real key and 38 of 41 on the probe.
+- Still wrong on keys that are not hits: bursts of noise (Live fires again 140 to 170 ms in; the
+  rule fires at other moments) and a held 60 Hz tone (Live fires once more at its end; the rule
+  fires a few times near its start). The lockout was read only at Hold 40 ms, Release 125 ms.
+- **95 of the 174 keyed duckers take their key from a MIDI track that plays Drum Cell (36), Simpler (53) or an
+  instrument behind a Max MIDI effect (6), none of which the engine can play yet.** There those keys are silent, so the
+  duckers do nothing there and the kick or snare itself is missing from the mix. The other 78
+  are keyed from audio tracks, which play. Sample playback for those two devices is what makes
+  the duckers (and the drums) real in the copy.
+- 23 of the 36 recorded ducker settings store a key track's name and did not take the test key,
+  even with the scratch set's own tracks renamed while recording, so they recorded as unity.
+  Their knob values are the same as the 13 that were scored, apart from two with a shorter
+  Release (46 and 63 ms), which are therefore not checked against Live.
 - A device's saved state loads into Live as a preset file once its `Id` attribute is removed
   (`set_presets.py`). That is how the sets' own settings were recorded, how settings with no
   parameter are reached (`write_variants`), and the route for delivering devices with state.
@@ -89,7 +105,9 @@ Open, each needing Live on a scratch set:
   Compressor's sidechain input, then a reinstall), and a dense level ramp for Glue Compressor and
   Multiband Dynamics (their curves cannot be read from ten stepped tones).
 - The ducker at other Curve, Envelope Mode and Invert settings (none used in the sets), whether it
-  delays the audio by its 10 ms look-ahead (a steady tone cannot show it), and its re-trigger rule.
+  delays the audio by its 10 ms look-ahead (a steady tone cannot show it), its lockout at other
+  Hold and Release settings, and a recording of the two shorter-Release settings.
+- Simpler and Drum Cell as one-shot sample players (the sets' kick and snare sources).
 - Not started: Glue Compressor, Multiband Dynamics, Auto Filter, Reverb, Echo, Amp, Roar, the two
   delays, Simpler. Recordings of each exist at the sets' settings (Roar: 50 settings, all active).
 - Unverified in the fitted devices: the Compressor's peak level for out-of-phase sides and its

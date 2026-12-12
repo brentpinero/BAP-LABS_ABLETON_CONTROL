@@ -22,7 +22,24 @@ python daw_project/mcp_server.py path/to/song     # MCP server; creates an empty
 python daw_project/agent.py describe              # what a model is told, with a token estimate
 python daw_project/migration.py                   # coverage of the old tool catalog
 python daw_project/render.py path/to/song out.wav # render from the command line
+python daw_project/live_mirror.py path/to/copy    # keep a copy of the set open in Live in step with it
 ```
+
+### A copy of the set that is open in Live
+
+`live_mirror.py` builds a project from the open set's saved file (or from Live alone for a set
+never saved) and then follows Live: every `--every` seconds (2 by default) it reads the set
+through the Remote Script and applies what differs as a transaction authored `live`. It follows
+tempo, each track's name, mute, solo, fader, pan and sends, which devices are on, and MIDI clips
+with their notes. What Live cannot report (a device added since the last save, a plugin's state,
+audio clips that were moved) is listed as "not in the copy until the set is saved". It only reads
+from Live.
+
+Measured on Live 12.4.16 with a 19-track scratch set (2026-12-12): the copy is built in 0.3 s,
+one look at Live takes 0.3 s, and a clip and notes written in Live were in the copy 0.5 s later.
+Fader and send levels need the Remote Script from this commit (`harness/install_remote_script.sh`,
+then restart Live); that part is tested against a stand-in only. Not yet checked: a set with a
+saved file (needs one of the owner's real sets open), and dropouts while polling during playback.
 
 From Python:
 

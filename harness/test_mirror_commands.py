@@ -136,7 +136,7 @@ def test_snapshot_holds_what_a_copy_needs():
                                              "probability": 0.8, "velocity_deviation": 0.0, "release_velocity": 64}
     audio = loose["clips"][0]
     assert (audio["type"], audio["file_path"], audio["warping"], audio["pitch_coarse"]) == ("audio", "/a/b.wav", True, None)
-    assert loose["mixer"] == {"volume": 0.85, "pan": 0.0, "sends": [0.0]}
+    assert loose["mixer"] == {"volume": 0.85, "pan": 0.0, "sends": [0.0], "volume_text": None, "send_texts": [None]}
     eq, rack = loose["devices"]
     assert eq["params"] == [["Device On", 1.0], ["1 Gain A", -3.0]] and eq["enabled"] and not rack["enabled"]
     assert rack["chains"][0]["devices"][0]["class_name"] == "Eq8"         # devices inside racks come too

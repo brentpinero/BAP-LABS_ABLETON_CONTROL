@@ -89,10 +89,17 @@ def _device(device, params):
     return out
 
 
+def _shown(parameter):
+    """A parameter's value as Live displays it ("-6.0 dB", "-inf dB"), or None."""
+    return _get(parameter, "str_for_value", lambda v: None)(parameter.value)
+
+
 def _mixer(track):
+    # the fader and sends are positions (0..1), not levels: the text Live shows gives the dB
     mixer = track.mixer_device
-    return {"volume": mixer.volume.value, "pan": mixer.panning.value,
-            "sends": [s.value for s in _get(mixer, "sends", ()) or ()]}
+    sends = list(_get(mixer, "sends", ()) or ())
+    return {"volume": mixer.volume.value, "pan": mixer.panning.value, "sends": [s.value for s in sends],
+            "volume_text": _shown(mixer.volume), "send_texts": [_shown(s) for s in sends]}
 
 
 def _track(tracks, track, kind, params, with_clips, with_notes):

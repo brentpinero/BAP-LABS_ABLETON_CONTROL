@@ -217,3 +217,32 @@ def test_loop_passes():
     assert list(als_import._passes(8, False, 2, 6, 0)) == [(0.0, 2, 8)]
     assert list(als_import._passes(10, True, 0, 4, 1)) == [(0.0, 1, 3), (3, 0, 4), (7, 0, 3)]
     assert list(als_import._passes(3, True, 0, 4, 9)) == [(0.0, 0, 3)]          # a start past the loop end
+
+
+def test_a_switch_driven_by_a_rack_macro_and_a_rack_that_is_off_decide_what_is_on(tmp_path):
+    def mapped(tag, macro, low=1, high=0, saved="true") -> str:      # the saved switch keeps its old value: the knob decides
+        return (f'<{tag} Id="0"><On><KeyMidi><IsNote Value="false"/><Channel Value="16"/><NoteOrController Value="{macro}"/></KeyMidi>'
+                f'{v("Manual", saved)}<MidiCCOnOffThresholds><Min Value="{low}"/><Max Value="{high}"/></MidiCCOnOffThresholds></On></{tag}>')
+
+    def rack(devices, on="true", knobs=(0, 127)) -> str:
+        macros = "".join(f'<MacroControls.{i}>{v("Manual", knob)}</MacroControls.{i}>' for i, knob in enumerate(knobs))
+        return (f'<AudioEffectGroupDevice Id="0"><On>{v("Manual", on)}</On>{macros}<Branches><AudioEffectBranch Id="0"><DeviceChain>'
+                f'<AudioToAudioDeviceChain><Devices>{devices}</Devices></AudioToAudioDeviceChain></DeviceChain></AudioEffectBranch>'
+                '</Branches></AudioEffectGroupDevice>')
+
+    devices = (rack(mapped("Reverb", 0) + mapped("Delay", 1) + mapped("Echo", 1, low=64, high=100) + stock("Chorus2"))
+               + rack(stock("Phaser"), on="false") + stock("Limiter") + mapped("Amp", 0))
+    xml = (f'<?xml version="1.0" encoding="UTF-8"?><Ableton Creator="Ableton Live 12.0"><LiveSet><Tracks>'
+           f'{track("AudioTrack", 12, "Vox", devices=devices, sequencer="Sample")}</Tracks>{track("MainTrack", 0, "Main", sequencer="Sample", tempo=120)}'
+           '</LiveSet></Ableton>')
+    (tmp_path / "macros.als").write_bytes(gzip.compress(xml.encode()))
+    als_import.import_als(tmp_path / "macros.als", tmp_path / "project")
+    found = {d["plugin"]["name"]: d["was_enabled"] for d in Project.load(tmp_path / "project").query("device")}
+    assert found == {"Reverb": False,        # its knob is at 0, under the mapping's Min of 1
+                     "Delay": True,          # its knob is at 127
+                     "Echo": False,          # 127 is above a range of 64 to 100
+                     "Chorus2": True,        # not mapped: its own switch
+                     "Phaser": False,        # on, but inside a rack that is off
+                     "Limiter": True,
+                     "Amp": True}            # the same mapping outside a rack means nothing: its own switch
+

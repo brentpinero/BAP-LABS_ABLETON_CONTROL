@@ -110,6 +110,22 @@ def _on(element: ET.Element, path: str) -> bool:
     return _v(element, path + "/Manual", "false") == "true"
 
 
+def _switched_on(device: ET.Element, macros: Optional[list] = None) -> bool:
+    """Whether a device is on. In a rack its switch may be mapped to a macro knob (saved as a MIDI
+    mapping on channel 16, the controller being the macro's number); the saved switch then keeps
+    its old value and the knob decides: on from the mapping's Min upward (and up to its Max when
+    that is not below Min). Read from one set, where knobs at 0 with Min 1 had the devices off."""
+    on = _v(device, "On/Manual", "true") == "true"
+    key = device.find("On/KeyMidi")
+    if macros is None or key is None or _v(key, "Channel") != "16" or _v(key, "IsNote") == "true":
+        return on
+    index = int(_f(key, "NoteOrController", -1))
+    if not 0 <= index < len(macros):
+        return on
+    low, high = _f(device, "On/MidiCCOnOffThresholds/Min", 64.0), _f(device, "On/MidiCCOnOffThresholds/Max", 127.0)
+    return low <= macros[index] and (high < low or macros[index] <= high)
+
+
 def _device_file(device: ET.Element) -> str:
     """The file a Max for Live device was loaded from ("Some Device.amxd"), or ""."""
     for path in ("SourceContext/Value/BranchSourceContext/OriginalFileRef/FileRef/Path",
@@ -342,14 +358,15 @@ class _Import:
         """The devices of a Live device chain onto `owner`, flattening racks that hold one chain."""
         order = 0
 
-        def walk(devices: Optional[ET.Element]) -> None:
+        def walk(devices: Optional[ET.Element], macros: Optional[list] = None, live: bool = True) -> None:
             nonlocal order
             for device in list(devices) if devices is not None else []:
                 branches = device.findall("Branches/*")
                 if len(branches) == 1:                     # a rack with one chain is just its devices
-                    walk(branches[0].find("DeviceChain/*/Devices"))
+                    knobs = [_f(knob, "Manual") for i in range(128) if (knob := device.find(f"MacroControls.{i}")) is not None]
+                    walk(branches[0].find("DeviceChain/*/Devices"), knobs, live and _switched_on(device, macros))
                     continue
-                fields = self.plugin(device)
+                fields = self.plugin(device, live and _switched_on(device, macros))
                 if "sidechain" in fields and (fields["sidechain"] == owner or fields["sidechain"] not in self.keyable()):
                     # keyed from a group, a track that is gone, or itself: the engine cannot tap those
                     fields = {"plugin": {"format": "live", "name": fields["plugin"]["was"]}, "enabled": False, "was_enabled": fields["enabled"]}
@@ -366,10 +383,10 @@ class _Import:
 
         walk(chain)
 
-    def plugin(self, device: ET.Element) -> dict:
+    def plugin(self, device: ET.Element, on: bool = True) -> dict:
         """Fields for one Live device: a playable plugin, one of the engine's own devices standing
-        in for it, or a switched-off placeholder."""
-        on = _v(device, "On/Manual", "true") == "true"
+        in for it, or a switched-off placeholder. `on`: whether it is on in the set (its own
+        switch, the rack it sits in, a macro knob that drives the switch)."""
         info = device.find("PluginDesc/Vst3PluginInfo")
         if info is not None:
             name = _v(info, "Name", "")

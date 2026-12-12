@@ -50,15 +50,16 @@ def level_db(text: Optional[str]) -> Optional[float]:
     return max(FADER_FLOOR_DB, float(found.group())) if found else None
 
 
-def flat_devices(devices: list) -> list:
-    """A track's devices as the importer lays them out: a rack with one chain is just its devices."""
+def flat_devices(devices: list, on: bool = True) -> list:
+    """A track's devices as the importer lays them out: a rack with one chain is just its devices,
+    and they are off when the rack is."""
     out = []
     for device in devices:
         chains = device.get("chains")
         if chains is not None and len(chains) == 1:
-            out += flat_devices(chains[0]["devices"])
+            out += flat_devices(chains[0]["devices"], on and bool(device["enabled"]))
         else:
-            out.append(device)
+            out.append({**device, "enabled": on and bool(device["enabled"])})
     return out
 
 
@@ -114,8 +115,11 @@ def sync(project: Project, snapshot: dict) -> dict:
     pairs, stale = _pairs(project, snapshot)
     returns = [t["id"] for t in project.query("track") if t.get("type", "audio") == "return"]
     changes, edits = [], []          # edits: callables run inside the transaction
+    automated = {(point["target"], point["param"]) for point in project.query("point")}
 
     def setting(record: dict, field: str, value, label: str, step: float = 0.0) -> None:
+        if (record["id"], field) in automated:             # Live shows where the curve is now, not a setting
+            return
         now = record.get(field)
         same = now == value if step == 0.0 or now is None else abs(now - value) <= step
         if not same:

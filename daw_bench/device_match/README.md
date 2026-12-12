@@ -61,10 +61,14 @@ same way, with keyed devices keyed as in the song, and compared with Live's stem
 | Hosted synth alone, effects off | 15 | 0.2 LU | 12 / 15 | 1.4 dB |
 
 - The copy and Live line up in time to one 20 ms frame on 96 stems.
-- Missing devices on the stems that are more than 3 LU or 6 dB in a band away: Roar 19, Reverb 12,
-  EQ Eight (mid/side or oversampled) 11, Auto Filter 14 (both versions), the two delays 12,
-  Multiband Dynamics 6, racks 6, Limiter 6. On tracks where Roar is the only missing device
-  (12): 2.2 LU and 6.5 dB.
+- Missing devices on the stems that are more than 3 LU or 6 dB in a band away: Roar 19, Auto
+  Filter 8, Reverb 6, EQ Eight (mid/side or oversampled) 6, Multiband Dynamics 6, racks with
+  parallel chains 6, Limiter 6. On tracks where Roar is the only missing device (12): 2.2 LU and
+  6.5 dB.
+- Seven tracks hold an effect rack (delays, a filter, a reverb, an EQ, a compressor) whose
+  devices are switched by a macro knob that is automated through the song: off at rest, on
+  wherever the knob rises above 0. The import now reads the knob (the saved switches all say
+  "on"), but the knob's automation is not in the copy, so those effects stay off throughout.
 - The check found an engine fault: on one track of 107 short clips cut from sample-pack loops, a
   half-beat clip played for 28 beats, because Tracktion gave the inserted clip the whole loop's
   length (that track was 8.7 LU hot). The engine now puts each clip back where the song has it.

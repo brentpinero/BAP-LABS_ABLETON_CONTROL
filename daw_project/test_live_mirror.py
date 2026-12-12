@@ -114,6 +114,24 @@ def test_a_looped_clip_is_played_out_and_muted_notes_are_left_out():
     assert lm.midi_clips(live["tracks"][1]) == {(0.0, 4.0): (False, [(0.0, 62, 0.5, 100), (1.0, 62, 0.5, 100), (2.0, 62, 0.5, 100), (3.0, 62, 0.5, 100)])}
 
 
+def test_an_automated_level_is_left_to_its_curve_and_a_rack_that_is_off_switches_off_what_is_in_it():
+    project = lm.from_snapshot(snapshot())
+    lm.sync(project, snapshot())
+    kick = project.query("track", name="Kick")[0]
+    with project.transaction("test", "a fader curve"):
+        project.add("point", target=kick["id"], param="volume_db", time=0.0, value=-6.0)
+        project.add("point", target=kick["id"], param="volume_db", time=8.0, value=-20.0)
+    live = snapshot()
+    live["tracks"][1]["mixer"].update(volume_text="-13.0 dB", pan=0.5)             # where the curve is as Live plays
+    live["tracks"][2]["devices"][0]["enabled"] = False                            # the rack is switched off
+    result = lm.sync(project, live)
+    kick = project.query("track", name="Kick")[0]
+    assert kick["volume_db"] == -6.0 and kick["pan"] == 0.5                       # the fader is its curve's; the pan follows
+    bass = project.query("track", name="Bass")[0]
+    assert [d["was_enabled"] for d in project.query("device", track=bass["id"])] == [False, False]
+    assert not any("volume_db" in c for c in result["changes"])
+
+
 def test_what_live_cannot_report_is_listed_and_not_guessed():
     project = lm.from_snapshot(snapshot())
     lm.sync(project, snapshot())

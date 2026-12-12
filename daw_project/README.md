@@ -37,9 +37,17 @@ from Live.
 
 Measured on Live 12.4.16 with a 19-track scratch set (2026-12-12): the copy is built in 0.3 s,
 one look at Live takes 0.3 s, and a clip and notes written in Live were in the copy 0.5 s later.
-Fader and send levels need the Remote Script from this commit (`harness/install_remote_script.sh`,
-then restart Live); that part is tested against a stand-in only. Not yet checked: a set with a
-saved file (needs one of the owner's real sets open), and dropouts while polling during playback.
+Fader and send levels need the Remote Script from 2026-12-12 or later
+(`harness/install_remote_script.sh`, then restart Live).
+
+On one of the owner's saved sets open in Live (81 tracks, 529 clips, 475 notes, 365 devices; read
+commands only): the copy is built from the saved file in 1.4 s and one look takes 0.4 s. Live and
+the import of its own file agree on every track, clip, note, fader, pan and send, with nothing
+listed as needing a save. The check found that the import had 30 devices on which Live has off
+(their switches are driven by a rack's macro knob); with that fixed, 7 on/off switches still
+differ, all of them automated in the set, where Live reports the curve's value at the playhead.
+A fader, pan or send that is automated in the copy is left to its curve. Not yet checked:
+dropouts while polling during playback (it would mean playing the set out loud).
 
 From Python:
 

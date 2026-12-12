@@ -56,8 +56,8 @@ same way, with keyed devices keyed as in the song, and compared with Live's stem
 
 | Stems | Count | Loudness off by (median) | Within 1 LU / 3 LU | Worst of seven bands off by (median) |
 |---|---|---|---|---|
-| Every device on the track plays | 34 | 0.5 LU | 28 / 30 | 2.2 dB |
-| A device that was on does not play yet | 34 | 2.9 LU | 7 / 18 | 8.5 dB |
+| Every device on the track plays | 34 | 0.5 LU | 30 / 33 | 2.1 dB |
+| A device that was on does not play yet | 34 | 2.7 LU | 7 / 20 | 8.8 dB |
 | Hosted synth alone, effects off | 15 | 0.2 LU | 12 / 15 | 1.4 dB |
 
 - The copy and Live line up in time to one 20 ms frame on 96 stems.
@@ -65,8 +65,16 @@ same way, with keyed devices keyed as in the song, and compared with Live's stem
   EQ Eight (mid/side or oversampled) 11, Auto Filter 14 (both versions), the two delays 12,
   Multiband Dynamics 6, racks 6, Limiter 6. On tracks where Roar is the only missing device
   (12): 2.2 LU and 6.5 dB.
-- Eight stems are far off with nothing missing (audio tracks and groups; up to 8.7 LU). Not yet
-  explained: the set was saved after the stems were recorded, so clips or settings may differ.
+- The check found an engine fault: on one track of 107 short clips cut from sample-pack loops, a
+  half-beat clip played for 28 beats, because Tracktion gave the inserted clip the whole loop's
+  length (that track was 8.7 LU hot). The engine now puts each clip back where the song has it.
+  What about those files sets Tracktion off is not pinned down (a copy under another name plays
+  right), so the test for it guards the behaviour without reproducing the cause.
+- Six stems are still more than 6 dB off in one band with nothing missing: two groups whose
+  tracks hold missing devices, three audio tracks within 1 LU whose quiet low bands differ
+  (two of them time-stretched), and one audio track a level 4.6 LU hot in every band, not
+  explained. Clip fades (31 clips fade in over more than a tenth of a beat) and clip envelopes
+  (2 clips) are not imported.
 - 14 of Live's effects-off recordings hold a different passage from the same track's full-chain
   recording (sound at other moments), so they are not scored; one stem is silent on both sides.
 - Not covered: returns and the master (the renderer has no stem for them yet), and a second song

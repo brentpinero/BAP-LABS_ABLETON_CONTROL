@@ -182,7 +182,12 @@ def compile_job(project: Project, directory: str | Path, seconds: Optional[float
             yield from group_first(track["id"])
 
     stem = {solo} | {t["id"] for t in all_tracks if solo in ancestors(t)} if solo is not None else set()
-    key_tracks = {d.get("sidechain") for t in stem for d in children.get(("device", t), [])} & set(by_id) if keys else set()
+    key_tracks: set = set()
+    reach = stem if keys else set()
+    while reach:                                           # the keys, and the keys of those (a key is never a group)
+        found = {d.get("sidechain") for t in reach for d in children.get(("device", t), []) if playable(d)} & set(by_id)
+        reach = found - stem - key_tracks
+        key_tracks |= reach
     emitted = [t for t in group_first() if solo is None or t["id"] in stem | key_tracks]
     # Pan law (plan section 3): "-3" is the spec's -3 dB at centre; "0+3" is Live's, 0 dB at centre
     # and +3 dB hard-panned, which is the same curve with every track given the bus make-up.
@@ -339,12 +344,16 @@ def stem_audio(project: Project, directory: str | Path, track: str, out_wav: str
         return sf.read(out, dtype="float32", always_2d=True)[0]
 
     audio = run(job, out_wav)
-    if len(job["stem_tracks"]) < len(job["project_tracks"]):               # key tracks came along: take them out
+    keyed = len(job["stem_tracks"]) < len(job["project_tracks"])           # key tracks came along: take them out
+    if keyed:
         alone = {**job, "project_tracks": [{**t, "mute": t["mute"] or i in job["stem_tracks"]} for i, t in enumerate(job["project_tracks"])]}
-        keys = run(alone, out_wav.with_name(out_wav.stem + "_keys.wav"))
+        keys_wav = out_wav.with_name(out_wav.stem + "_keys.wav")
+        keys = run(alone, keys_wav)
+        for left in (keys_wav, keys_wav.with_suffix(".job.json")):
+            left.unlink(missing_ok=True)
         n = min(len(audio), len(keys))
         audio = audio[:n] - keys[:n]
-    if not out_wav.exists() or len(job["stem_tracks"]) < len(job["project_tracks"]):   # a silent stem is a file too
+    if keyed or not out_wav.exists():                      # a silent stem is a file too
         sf.write(out_wav, audio, job["sample_rate"], subtype="FLOAT")
     return audio, job["sample_rate"]
 

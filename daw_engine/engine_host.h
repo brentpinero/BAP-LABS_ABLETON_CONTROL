@@ -790,6 +790,10 @@ static bool buildProjectTracks (te::Edit& edit, const juce::Array<juce::var>& sp
                     clip->setPitchChange ((float) pitch);
                     clip->setResamplingQuality (te::ResamplingQuality::sincBest);
                     clip->setGainDB ((float) (double) c.getProperty ("gain_db", 0.0));
+                    // Tracktion gives some sample-pack loops their whole loop's length when they are
+                    // inserted (seen on a real file; cause not pinned down): put the clip back where
+                    // the song has it.
+                    clip->setPosition ({ range, te::TimeDuration::fromSeconds (offset) });
                 }
                 else if (auto clip = audio->insertMIDIClip (range, nullptr))
                 {

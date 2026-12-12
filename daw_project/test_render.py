@@ -456,6 +456,14 @@ def test_a_stem_job_brings_a_groups_tracks_and_the_tracks_that_key_them(tmp_path
     one = rd.compile_job(p, tmp_path, 1.0, solo="a", prefader=True, keys=True)
     assert [(t["parent"], t["prefader"]) for t in one["project_tracks"]] == [(-1, False), (-1, True)] and one["stem_tracks"] == [1]
     assert "stem_tracks" not in rd.compile_job(p, tmp_path, 1.0)
+    with p.transaction("test", "a key of the key"):
+        p.add("device", id="kc", track="k", plugin={"format": "native", "kind": "compressor"}, params=COMP, sidechain="other")
+    job = rd.compile_job(p, tmp_path, 1.0, solo="a", prefader=True, keys=True)          # a's key is k, whose own key is other
+    assert [t["kind"] for t in job["project_tracks"]] == ["audio", "audio", "audio"] and job["stem_tracks"] == [1]
+    assert job["project_tracks"][0]["chain"][0]["sidechain"] == 2                        # the key is ducked as it is in the song
+    with p.transaction("test", "switched off"):
+        p.set("c", enabled=False)
+    assert len(rd.compile_job(p, tmp_path, 1.0, solo="a", prefader=True, keys=True)["project_tracks"]) == 1   # a device that is off brings no key
 
 
 @needs_engine
@@ -481,3 +489,23 @@ def test_a_stem_is_the_track_as_its_key_moved_it_without_the_key(tmp_path):
     bus = rd.stem_audio(p, tmp_path, "g", tmp_path / "stem_g.wav", seconds=3.0)[0][:n, 0]
     assert null_dbfs(bus, stem * 10 ** (-6.0 / 20)) < -100                           # the group: the pad after its fader, before the group's
 
+
+@needs_engine
+def test_a_clip_of_a_file_with_a_tempo_in_its_name_stops_where_the_clip_ends(tmp_path):
+    """A clip keeps the place and length the song gives it. For one real sample-pack loop Tracktion
+    gave the inserted clip the whole loop's length (a half-beat clip played for 28 beats); the
+    engine now puts every clip back. What about that file sets it off is not known (a copy under
+    another name plays right), so this file does not reproduce it: it guards the behaviour only."""
+    rate = 48000
+    t = np.arange(4 * rate) / rate
+    sf.write(tmp_path / "Loop_140.wav", 0.5 * np.sin(2 * np.pi * 440 * t), rate, subtype="PCM_24")
+
+    def song(p):
+        p.set("project", pan_law="0+3")
+        p.add("clip", track=p.add("track", name="Loop"), start=1.0, length=1.0, type="audio", file="Loop_140.wav", offset=0.25)
+
+    audio = rendered(tmp_path, "tempo_in_name", song)[:, 0]  # the clip is 0.5 s to 1.0 s
+    assert np.max(np.abs(audio[:int(0.49 * rate)])) < 1e-4
+    assert np.max(np.abs(audio[int(1.01 * rate):])) < 1e-4                        # it stops at its end
+    at = np.arange(int(0.6 * rate), int(0.9 * rate))
+    assert null_dbfs(audio[at], 0.5 * np.sin(2 * np.pi * 440 * (at / rate - 0.5 + 0.25))) < -60   # and plays from its own offset

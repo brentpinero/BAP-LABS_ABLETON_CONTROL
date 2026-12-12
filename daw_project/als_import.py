@@ -201,6 +201,8 @@ def _sampler(device: ET.Element) -> Optional[dict]:
             return None
         start = round(_m(device, "Voice_PlaybackStart") * frames)
         end = min(frames, start + round(_m(device, "Voice_PlaybackLength", 1.0) * frames))
+        if end <= start:                                   # a slice of no length: the engine reads that as "to the end"
+            return None
         return {"kind": "sampler", "params": {
             "file": file, "root": 60, "start": start, "end": end,
             "transpose": _m(device, "Voice_Transpose") + _m(device, "Voice_Detune") / 100.0,

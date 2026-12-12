@@ -723,7 +723,8 @@ inline std::unique_ptr<Dsp> make (const juce::String& kind, double rate, const j
 // What is wrong with a device's params, or empty. Checked before a render starts.
 inline juce::String problem (const juce::String& kind, const juce::var& params)
 {
-    if (make (kind, 48000.0, params) == nullptr)
+    const auto made = make (kind, 48000.0, params);
+    if (made == nullptr)
         return "no built-in device called " + kind;
     if (kind == "eq")
         if (const auto bad = Eq (48000.0, params).unknown; bad.isNotEmpty())
@@ -735,7 +736,7 @@ inline juce::String problem (const juce::String& kind, const juce::var& params)
     if (kind == "compressor")
         if (const auto bad = Compressor (48000.0, params).unknown; bad.isNotEmpty())
             return "compressor has no model or sidechain filter called " + bad;
-    if (kind == "sampler" && ! Sampler (48000.0, params).loaded())
+    if (const auto* sampler = dynamic_cast<const Sampler*> (made.get()); sampler != nullptr && ! sampler->loaded())
         return "sampler cannot read the audio file " + text (params, "file", "(none given)");
     if (kind == "utility" && Utility::modeOf (params) == Utility::Mode::unknown)
         return "utility has no channel mode " + text (params, "channel_mode", "");

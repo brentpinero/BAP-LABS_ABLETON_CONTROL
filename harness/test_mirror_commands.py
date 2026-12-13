@@ -196,12 +196,34 @@ def test_a_preset_is_loaded_onto_its_track_and_the_selection_is_put_back():
     song = ctx._song
     was = song.view.selected_track
 
-    def load(track_index, uri):                              # what the Remote Script does: select the track, then load
-        song.view.selected_track = song.tracks[track_index]
-        return {"item_name": "Bass sound", "devices_after": ["Serum 2"]}
-    ctx._load_browser_item = load
-    assert mc.load_preset(ctx, {"track_index": 2, "item_uri": "userlibrary:x"}) == {"item": "Bass sound", "devices": ["Serum 2"]}
+    target, loaded = song.tracks[2], []
+    preset = Obj(name="rec 00 Eq8 abc.adv", children=[])
+    library = Obj(name="User Library", children=[Obj(name="Presets", children=[Obj(name="Audio Effects", children=[
+        Obj(name="Recs sounds", children=[Obj(name="other.adv", children=[]), preset])])])])
+    ctx._app.browser = Obj(user_library=library, load_item=lambda item: (loaded.append((item, song.view.selected_track)),
+                                                                           target.devices.append(Obj(name="EQ Eight"))))
+    out = mc.load_preset(ctx, {"track_index": 2, "path": "user_library/Presets/Audio Effects/Recs sounds", "name": "rec 00 Eq8 abc"})
+    assert out["item"] == "rec 00 Eq8 abc.adv" and out["devices"][-1] == "EQ Eight"
+    assert loaded == [(preset, target)]                      # loaded while its track was the selected one
     assert song.view.selected_track is was and song.undo_log == ["begin", "end"]
+    with pytest.raises(ValueError):
+        mc.load_preset(ctx, {"track_index": 2, "path": "user_library/Presets/Nowhere", "name": "x"})
+
+
+def test_a_stopped_playhead_is_put_back_and_a_playing_one_is_left_alone(monkeypatch):
+    ctx = Ctx()
+    song, track = ctx._song, ctx._song.tracks[2]
+    song.is_playing, song.current_song_time = False, 8.0
+
+    def clip(start, length):                                 # what Live 12.4.17 does when stopped
+        song.current_song_time = start
+    track.create_midi_clip, track.arrangement_clips = clip, [Obj(start_time=32.0, name="")]
+    mc.fill_track(ctx, {"track_index": 2, "clips": [{"start": 32.0, "length": 4.0}]})
+    assert song.current_song_time == 8.0
+    song.is_playing, song.current_song_time = True, 9.0
+    track.create_midi_clip = lambda start, length: None
+    mc.fill_track(ctx, {"track_index": 2, "clips": [{"start": 32.0, "length": 4.0}]})
+    assert song.current_song_time == 9.0
 
 
 def test_every_write_is_one_undo_step():

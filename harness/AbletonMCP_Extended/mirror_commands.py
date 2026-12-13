@@ -213,9 +213,11 @@ _busy = [False]                # inside another command's undo step and selectio
 
 def _quietly(ctx, params, work):
     """Runs `work()` as one step of Live's undo (where Live has undo steps) and leaves the user's
-    selected track, detail clip and armed tracks as they were. Live moves the selection to a
-    track that got a device, and arms it, a moment AFTER the call (measured on 12.4), so the
-    same tidy-up runs again on the next ticks. Inside a batch only the batch does this."""
+    selected track, detail clip, armed tracks and playhead as they were. Live moves the selection
+    to a track that got a device, and arms it, a moment AFTER the call (measured on 12.4), so the
+    same tidy-up runs again on the next ticks. A new arrangement clip moves the playhead of a
+    stopped set to the clip's start (measured on 12.4.17; a playing set carries on undisturbed),
+    so it is put back once, straight away. Inside a batch only the batch does this."""
     if _busy[0]:
         return work()
     song = ctx._song
@@ -225,6 +227,7 @@ def _quietly(ctx, params, work):
     before = list(song.tracks)
     track, clip = _get(view, "selected_track"), _get(view, "detail_clip")
     armed = [t for t in before if _get(t, "arm", False)]
+    playhead = None if _get(song, "is_playing", False) else _get(song, "current_song_time")
     target = params.get("track_index")
     target = before[target] if isinstance(target, int) and 0 <= target < len(before) else None
 
@@ -239,6 +242,9 @@ def _quietly(ctx, params, work):
             for t in song.tracks:
                 if _get(t, "can_be_armed", False) and _get(t, "arm", False) and t not in armed:
                     t.arm = False
+            if (not later and playhead is not None and not _get(song, "is_playing", False)
+                    and abs(song.current_song_time - playhead) > 1e-9):
+                song.current_song_time = playhead
         except Exception:
             pass                                    # the selected thing was deleted by the work
 
@@ -309,15 +315,35 @@ def insert_device(ctx, params):
     return _quietly(ctx, params, work)
 
 
+def _library_item(browser, path, name):
+    """A file of the User Library by its folder path ("Presets/Audio Effects/Recs sounds") and
+    name, walking only that path. (Searching the whole browser for a uri took minutes and
+    gigabytes on a large library: measured 2026-12-12.)"""
+    node = browser.user_library
+    for part in [p for p in path.split("/") if p and p != "user_library"] + [name]:
+        found = None
+        for child in node.children:
+            if child.name == part or child.name.rsplit(".", 1)[0] == part:
+                found = child
+                break
+        if found is None:
+            raise ValueError("the User Library has no %r under %r" % (part, path))
+        node = found
+    return node
+
+
 def load_preset(ctx, params):
-    """A browser item (a preset file in the User Library, by its uri) onto a track, at the end of
-    its chain. Live only loads onto the selected track, so the selection is moved there for the
-    call and put back, like every other write here."""
-    index = params.get("track_index", 0)
+    """A preset file of the User Library ({"path": its folder, "name"}) onto a track, at the end
+    of its chain. Live only loads onto the selected track, so the selection is moved there for
+    the call and put back, like every other write here."""
+    track = ctx._resolve_track(params.get("track_index", 0))
 
     def work():
-        loaded = ctx._load_browser_item(index, params["item_uri"])
-        return {"item": loaded.get("item_name"), "devices": loaded.get("devices_after", [])}
+        browser = ctx.application().browser
+        item = _library_item(browser, params["path"], params["name"])
+        ctx._song.view.selected_track = track
+        browser.load_item(item)
+        return {"item": item.name, "devices": [d.name for d in track.devices]}
     return _quietly(ctx, params, work)
 
 

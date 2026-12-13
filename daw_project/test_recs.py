@@ -23,7 +23,7 @@ class Live:
     def __init__(self, tracks, careless=False):
         self.tracks = [dict(t, mute=t.get("mute", False), solo=False, devices=list(t.get("devices", [])), mixer={"volume": 0.85, "pan": 0.0})
                        for t in tracks]
-        self.selected, self.sent, self.messages, self.careless, self.browser = 1, [], [], careless, []
+        self.selected, self.sent, self.messages, self.careless, self.position = 1, [], [], careless, 8.0
 
     def snapshot(self):
         return {"tracks": [dict(t, index=i, devices=[{"name": d} for d in t["devices"]]) for i, t in enumerate(self.tracks)]}
@@ -32,7 +32,7 @@ class Live:
         self.sent.append(command)
         if command == "get_user_state":
             return {"selected_track": self.selected, "detail_clip": None, "focused_view": "Arranger", "visible": {}, "playing": False,
-                    "position": 8.0, "record": False, "loop": False, "tempo": 126.0, "armed": [], "soloed": [], "track_count": len(self.tracks)}
+                    "position": self.position, "record": False, "loop": False, "tempo": 126.0, "armed": [], "soloed": [], "track_count": len(self.tracks)}
         if command == "get_set_snapshot":
             return self.snapshot()
         if command == "batch":
@@ -56,19 +56,22 @@ class Live:
             if "volume" in params:
                 track["mixer"] = {"volume": params["volume"], "pan": params.get("pan", 0.0)}
             track.setdefault("clips", []).extend(params.get("clips", []))
+            if self.careless and params.get("clips"):
+                self.position = params["clips"][-1]["start"]        # a stopped Live moves its playhead to a new clip
             return {"name": track["name"]}
         if command == "get_browser_items_at_path":
             return {"items": [{"name": f.name, "uri": "uri:" + f.stem} for f in sorted(self.library.glob("Presets/Audio Effects/Recs sounds/*.adv"))]}
         if command == "load_preset":
-            self.tracks[params["track_index"]]["devices"].append(params["item_uri"].split(" ")[2])
-            return {"item": params["item_uri"], "devices": self.tracks[params["track_index"]]["devices"]}
+            assert params["path"] == "user_library/Presets/Audio Effects/Recs sounds"
+            self.tracks[params["track_index"]]["devices"].append(params["name"].split(" ")[2])
+            return {"item": params["name"], "devices": self.tracks[params["track_index"]]["devices"]}
         if command == "show_message":
             self.messages.append(params["text"])
             return {"shown": True}
         raise AssertionError(command)
 
 
-SET = [{"kind": "regular", "name": "Drums", "group": -1}, {"kind": "regular", "name": "Bass", "group": -1, "devices": ["Serum 2", "EQ Eight"]},
+SET = [{"kind": "regular", "name": "1-MIDI", "group": -1}, {"kind": "regular", "name": "Bass", "group": -1, "devices": ["Serum 2", "EQ Eight"]},
        {"kind": "group", "name": "Recs", "group": -1}, {"kind": "regular", "name": "old idea", "group": 2, "mute": True}]
 
 
@@ -99,7 +102,7 @@ def test_parts_arrive_muted_inside_recs_best_on_top_and_the_producer_is_told(tmp
     out = recs.deliver(live, project_with_parts(), ["part0", "part1"], "bass for  bars 17-25", als=saved_set(tmp_path / "set.als"),
                        user_library=live.library, wait_s=1.0)
     names = [t["name"] for t in live.tracks]
-    assert names == ["Drums", "Bass", "Recs (2 new)", "bass for bars 17-25 · 1", "bass for bars 17-25 · 2", "old idea"]
+    assert names == ["1-MIDI", "Bass", "Recs (2 new)", "bass for bars 17-25 · 1", "bass for bars 17-25 · 2", "old idea"]
     first, second = live.tracks[3], live.tracks[4]
     assert first["mute"] and second["mute"] and first["group"] == second["group"] == 2
     assert first["mixer"]["volume"] == pytest.approx(0.85 - 9 / 40) and len(first["clips"][0]["notes"]) == 4 and len(second["clips"][0]["notes"]) == 5
@@ -116,7 +119,7 @@ def test_parts_arrive_muted_inside_recs_best_on_top_and_the_producer_is_told(tmp
 def test_without_a_recs_group_parts_go_to_the_end_and_the_result_says_so(tmp_path):
     live = Live(SET[:2])
     out = recs.deliver(live, project_with_parts(), ["part0", "part1"], "bass")
-    assert [t["name"] for t in live.tracks] == ["Drums", "Bass", "bass · 1", "bass · 2"]
+    assert [t["name"] for t in live.tracks] == ["1-MIDI", "Bass", "bass · 1", "bass · 2"]
     assert out["grouped"] is False and out["group"] is None and [d["index"] for d in out["delivered"]] == [2, 3]
     assert out["delivered"][0]["sound"] == "not delivered: no saved set was given" and out["delivered"][0]["devices"] == []
     assert live.tracks[2]["mute"] and out["side_effects"] == []
@@ -125,7 +128,7 @@ def test_without_a_recs_group_parts_go_to_the_end_and_the_result_says_so(tmp_pat
 def test_a_delivery_that_moves_the_selection_or_touches_another_track_is_reported(tmp_path):
     live = Live(SET, careless=True)
     out = recs.deliver(live, project_with_parts(), ["part0"], "bass")
-    assert out["side_effects"] == ["selected_track"]
+    assert out["side_effects"] == ["position", "selected_track"]
     live = Live(SET)
     real = live.send
 

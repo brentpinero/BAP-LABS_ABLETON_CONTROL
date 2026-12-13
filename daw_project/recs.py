@@ -87,31 +87,34 @@ def sound_presets(als: str | Path, live_track_id: str) -> List[dict]:
     presets = []
     for n, device in enumerate(track.findall("DeviceChain/DeviceChain/Devices/*")):
         data = set_presets.preset_bytes(device, dict(root.attrib))
-        presets.append({"name": f"rec {n:02d} {device.tag} {hashlib.sha256(data).hexdigest()[:10]}", "data": data})
+        same = hashlib.sha256(gzip.decompress(data)).hexdigest()[:10]       # of the XML: the gzip wrapper holds the time of day
+        presets.append({"name": f"rec {n:02d} {device.tag} {same}", "data": data})
     return presets
 
 
-def side_effects(before: dict, after: dict, names_before: list, names_after: list) -> List[str]:
-    """What a delivery changed that it should not have: [] is the pass mark."""
+def side_effects(before: dict, after: dict, new: set) -> List[str]:
+    """What a delivery changed that it should not have: [] is the pass mark. `new`: where the
+    delivered tracks sit; every other track is expected one place down for each new one above it."""
     found = [key for key in UNTOUCHED if before.get(key) != after.get(key)]
     if before["playing"] is False and abs(before.get("position", 0.0) - after.get("position", 0.0)) > 1e-6:
         found.append("position")
+    old = sorted(set(range(after.get("track_count", 0))) - new)            # where each track from before is now
 
-    def named(indices):
-        return sorted(names_after[i] for i in indices if i is not None and 0 <= i < len(names_after))
-    was = lambda indices: sorted(names_before[i] for i in indices if i is not None and 0 <= i < len(names_before))  # noqa: E731
+    def moved(indices):
+        return sorted(old[i] if isinstance(i, int) and 0 <= i < len(old) else i for i in indices)
     for key in ("armed", "soloed"):
-        if was(before.get(key, [])) != named(after.get(key, [])):
+        if moved(before.get(key, [])) != sorted(after.get(key, [])):
             found.append(key)
-    if was([before.get("selected_track")]) != named([after.get("selected_track")]):
+    if moved([before.get("selected_track")]) != [after.get("selected_track")]:
         found.append("selected_track")
     return found
 
 
 def _others(snapshot: dict, skip: set) -> list:
-    """Every track a delivery has no business with, as what must stay the same about it."""
-    return [(t["name"], t["kind"], t["mute"], t["solo"], t["mixer"].get("volume"), t["mixer"].get("pan"), [d["name"] for d in t["devices"]])
-            for t in snapshot["tracks"] if t["index"] not in skip]
+    """Every track a delivery has no business with, as what must stay the same about it. Live
+    numbers tracks that were never named ("21-MIDI"), and the number moves when tracks are added."""
+    return [(re.sub(r"^\d+-(?=(MIDI|Audio)$)", "", t["name"]), t["kind"], t["mute"], t["solo"], t["mixer"].get("volume"), t["mixer"].get("pan"),
+             [d["name"] for d in t["devices"]]) for t in snapshot["tracks"] if t["index"] not in skip]
 
 
 def deliver(live, project: Project, parts: Iterable[str], request: str, als: Optional[str | Path] = None,
@@ -131,7 +134,7 @@ def deliver(live, project: Project, parts: Iterable[str], request: str, als: Opt
 
     before = send("get_user_state")
     snapshot = send("get_set_snapshot", params="none", clips=False)
-    names_before = [t["name"] for t in snapshot["tracks"]]
+    count = len(snapshot["tracks"])
     group = find_group(snapshot)
     members = inside(snapshot, group) if group is not None else []
     # a track made at the place of a group's last track lands inside the group, above that track
@@ -143,7 +146,7 @@ def deliver(live, project: Project, parts: Iterable[str], request: str, als: Opt
     batch = []
     for spec in reversed(specs) if at >= 0 else specs:      # each lands above the one before: the best ends on top
         batch.append({"type": "create_track", "params": {"kind": "midi", "index": at, "name": spec["name"]}})
-        batch.append({"type": "fill_track", "params": {"track_index": at if at >= 0 else len(names_before) + len(batch) // 2, **spec}})
+        batch.append({"type": "fill_track", "params": {"track_index": at if at >= 0 else count + len(batch) // 2, **spec}})
     made = send("batch", commands=batch)["results"][0::2]
     order = list(reversed(range(len(specs)))) if at >= 0 else list(range(len(specs)))
     places = {}                                             # part number -> where it sits once all are in
@@ -162,9 +165,9 @@ def deliver(live, project: Project, parts: Iterable[str], request: str, als: Opt
             folder.mkdir(parents=True, exist_ok=True)
             for preset in presets:
                 (folder / (preset["name"] + ".adv")).write_bytes(preset["data"])
-            uris = _listed(send, [p["name"] for p in presets], wait_s)
+            _listed(send, [p["name"] for p in presets], wait_s)
             for preset in presets:
-                loaded = send("load_preset", track_index=places[which], item_uri=uris[preset["name"]])
+                loaded = send("load_preset", track_index=places[which], path=BROWSER_PATH, name=preset["name"])
                 entry["devices"] = loaded["devices"]
             entry["sound"] = "from the set"
         elif source:
@@ -179,18 +182,20 @@ def deliver(live, project: Project, parts: Iterable[str], request: str, als: Opt
 
     after = send("get_user_state")
     now = send("get_set_snapshot", params="none", clips=False)
-    names_after = [t["name"] for t in now["tracks"]]
     new = set(places.values())
     outside = _others(now, new | ({find_group(now)} if grouped else set())) != _others(snapshot, {group} if grouped else set())
     return {"delivered": delivered, "grouped": grouped, "group": f"{GROUP} ({len(parts)} new)" if grouped else None,
-            "side_effects": side_effects(before, after, names_before, names_after), "outside_changed": outside, "commands": commands}
+            "side_effects": side_effects(before, after, new), "outside_changed": outside, "commands": commands}
 
 
 def _listed(send, names: List[str], wait_s: float) -> dict:
-    """The browser's uri for each preset just written (Live rescans the folder on its own time)."""
+    """Waits until Live's browser lists each preset just written (it rescans on its own time)."""
     deadline = time.time() + wait_s
     while True:
-        listing = send("get_browser_items_at_path", path=BROWSER_PATH)
+        try:
+            listing = send("get_browser_items_at_path", path=BROWSER_PATH)
+        except Exception:  # noqa: BLE001  (a folder Live has not scanned yet is "not found")
+            listing = {}
         uris = {item["name"].rsplit(".adv", 1)[0]: item["uri"] for item in listing.get("items", [])}
         if all(name in uris for name in names):
             return uris

@@ -90,14 +90,30 @@ result = found["settled"]
   Scores run 0 to 1; the weights are a first version.
 - `offered` are the best that differ from each other; `settled` says whether more tries would
   change the answer (best three unchanged for 10 tries and leading by 0.02; uncalibrated).
-- On the copy of a real 81-track set, 8 bars: 56 candidates a minute after a one-off 47 s for
+- On the copy of a real 81-track set, 8 bars: 53 candidates a minute after a one-off 47 s for
   the context (longer the first time a plugin has to be left out). Lines written in key score
-  0.87 on average, lines moved a semitone out 0.54.
+  0.88 on average, lines moved a semitone out 0.56.
 - A hosted plugin that cannot be loaded, or one on the master that turns the mix into silence, is
   left out of these renders and named under `left_out`. On that set two of the four hosted
   master plugins are: one outputs silence in the plugin host, one refuses to load.
 - Not there yet: a palette of sounds beyond what the set already holds, a key for sets with no
   MIDI, and weights learned from what is kept.
+
+### Handing parts back to Live
+
+`recs.py` adds chosen parts to the set open in Live as muted tracks inside a group whose name
+starts with "Recs" (made once by the producer: Live has no way to make a group from a script),
+best on top, each with its clip, notes, fader and sound. A part that borrowed a track's sound
+gets that track's own device chain from the saved set, loaded as preset files. The group is
+renamed "Recs (n new)" and one line appears in Live's status bar. Every delivery reads Live's
+selection, transport, armed and soloed tracks and every other track before and after, and
+reports any difference under `side_effects` and `outside_changed`.
+
+```python
+recs.deliver(live, project, ["t_part1", "t_part2"], request="bass for bars 17-25", als="/path/to/set.als")
+```
+
+Tested against a stand-in for Live only; not yet run against Live itself.
 
 ## A project directory
 

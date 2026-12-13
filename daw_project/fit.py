@@ -116,7 +116,8 @@ def groove(audio: np.ndarray, rate: int, tempo: float, beats_per_bar: float = 4.
     mono = audio.mean(axis=1) if audio.ndim == 2 else audio
     frame = max(1, int(0.005 * rate))
     level = np.sqrt(np.mean(mono[:len(mono) // frame * frame].reshape(-1, frame) ** 2, axis=1) + 1e-12)
-    rise = np.maximum(0.0, np.diff(20 * np.log10(level), prepend=-120.0)) * level   # louder hits count more; silence comes before
+    db = 20 * np.log10(level)
+    rise = np.maximum(0.0, np.diff(db, prepend=db[0])) * level   # louder hits count more; what is already sounding is no hit
     step_s = 60.0 / tempo * beats_per_bar / STEPS
     weights = np.zeros(STEPS)
     for i, value in enumerate(rise):
@@ -148,7 +149,7 @@ def score_notes(notes: Sequence, context: dict, weights: Optional[Sequence[float
         agree += (first[0] - root) % 12 in (0, 7, 3, 4)
     step = beats_per_bar / STEPS
     weights = list(weights) if weights is not None else [1.0] * STEPS
-    on_grid = [1.0 - min(1.0, abs(at / step - round(at / step)) * 4.0) for _, at, _, _ in notes]        # a 32nd off counts half
+    on_grid = [1.0 - abs(at / step - round(at / step)) * 2.0 for _, at, _, _ in notes]   # halfway between two sixteenths counts nothing
     hits = [weights[int(round(at / step)) % STEPS] for _, at, _, _ in notes]
     low, high = ROLES.get(role, ROLES["any"])["range"]
     per_bar = len(notes) / bars
@@ -156,7 +157,8 @@ def score_notes(notes: Sequence, context: dict, weights: Optional[Sequence[float
     return {"in_key": round(in_key, 3), "on_roots": round(agree / judged, 3) if judged else 0.5,
             "on_groove": round(float(np.mean(on_grid)) * (0.5 + 0.5 * float(np.mean(hits))), 3),
             "register": round(sum(low <= pitch <= high for pitch, _, _, _ in notes) / len(notes), 3),
-            "density": round(_window(per_bar, least, most, max(1.0, most)), 3), "notes": len(notes), "notes_per_bar": round(per_bar, 2)}
+            "density": round(per_bar / least if per_bar < least else _window(per_bar, least, most, max(1.0, most)), 3),
+            "notes": len(notes), "notes_per_bar": round(per_bar, 2)}
 
 
 def _lufs(audio: np.ndarray, rate: int) -> float:
@@ -195,9 +197,9 @@ def sounds(project: Project) -> list:
     from: [{"track", "name", "drums", "notes", "mean_pitch"}], lowest first."""
     found = []
     for track in project.query("track"):
-        devices = project.query("device", track=track["id"])
-        makes_sound = any(d.get("enabled", True) and (d["plugin"].get("kind") == "sampler" or
-                          (d["plugin"].get("format") != "native" and "bundle" in d["plugin"])) for d in devices)
+        import render as rd
+        makes_sound = any(rd.playable(d) and (not rd.native(d) or d["plugin"].get("kind") == "sampler")
+                          for d in project.query("device", track=track["id"]))
         pitches = [n["pitch"] for c in project.query("clip", track=track["id"], type="midi") for n in project.query("note", clip=c["id"])]
         if makes_sound and pitches:
             found.append({"track": track["id"], "name": track.get("name", ""), "drums": is_drums(project, track),

@@ -191,6 +191,19 @@ def test_a_selection_live_moves_after_the_call_is_put_back_on_the_next_tick():
     assert song.view.selected_track is other
 
 
+def test_a_preset_is_loaded_onto_its_track_and_the_selection_is_put_back():
+    ctx = Ctx()
+    song = ctx._song
+    was = song.view.selected_track
+
+    def load(track_index, uri):                              # what the Remote Script does: select the track, then load
+        song.view.selected_track = song.tracks[track_index]
+        return {"item_name": "Bass sound", "devices_after": ["Serum 2"]}
+    ctx._load_browser_item = load
+    assert mc.load_preset(ctx, {"track_index": 2, "item_uri": "userlibrary:x"}) == {"item": "Bass sound", "devices": ["Serum 2"]}
+    assert song.view.selected_track is was and song.undo_log == ["begin", "end"]
+
+
 def test_every_write_is_one_undo_step():
     ctx = Ctx()
     steps = []

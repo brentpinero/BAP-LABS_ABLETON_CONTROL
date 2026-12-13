@@ -252,9 +252,10 @@ class LocalHost:
         for candidate in candidates:                      # plugin paths a script names are checked like any other
             _check_bundles([d for d in candidate["sound"].get("devices", []) if isinstance(d, dict) and isinstance(d.get("plugin"), dict)])
         results = found.run(candidates)
-        offered = search.pick(results, max(1, min(int(keep), len(results))))
+        keep = max(1, min(int(keep), len(results)))
+        offered = search.pick(results, keep)
         return {"results": [{k: v for k, v in r.items() if k != "candidate"} for r in results],
-                "offered": [results.index(r) for r in offered], "settled": search.settled(results, keep=max(1, int(keep))),
+                "offered": [next(i for i, r in enumerate(results) if r is o) for o in offered], "settled": search.settled(results, keep=keep),
                 "per_minute": found.per_minute(), "left_out": sorted(found.left_out)}
 
     def render(self, document: str, stems: bool = False, seconds: Optional[float] = None) -> dict:
@@ -332,7 +333,7 @@ def execute(directory: str | Path, code: str, author: str = "agent", label: str 
                 if message["op"] not in HOST_OPS:
                     raise ProjectError(f"no engine operation {message['op']!r}")
                 reply = {"value": getattr(host, message["op"])(*message["args"])}
-            except (ProjectError, OSError, ValueError, KeyError, TypeError, RuntimeError, OverflowError) as e:
+            except (ProjectError, OSError, ValueError, LookupError, TypeError, RuntimeError, ArithmeticError, AttributeError) as e:
                 reply = {"raise": f"{type(e).__name__}: {e}"}        # raised inside the script
             child.stdin.write(json.dumps(reply) + "\n")
             child.stdin.flush()

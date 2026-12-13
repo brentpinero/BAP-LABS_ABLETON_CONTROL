@@ -76,7 +76,9 @@ def test_the_groove_is_where_the_audio_has_its_hits():
         at = int((bar * 2.0 + 0.75) * RATE)                                       # and a quieter one on the "and" of two
         click[at:at + 200] = 0.3
     weights = fit.groove(click, RATE, 120.0)
-    assert [i for i, w in enumerate(weights) if w > 0.9] == [0, 4, 8, 12]
+    assert [i for i, w in enumerate(weights) if w > 0.4] == [0, 4, 8, 12]       # the very first hit has no silence before it to rise from
+    tone = 0.3 * np.sin(2 * np.pi * 110 * np.arange(RATE * 2) / RATE)
+    assert min(fit.groove(tone, RATE, 120.0)) > 0.9                              # a steady tone has no hit anywhere, the first step included
     assert 0.05 < weights[6] < 0.6 and max(weights[i] for i in (1, 2, 3, 5, 7)) < 0.02
     assert fit.groove(np.zeros(RATE), RATE, 120.0) == [1.0] * 16
 
@@ -95,6 +97,9 @@ def test_notes_are_scored_against_key_roots_groove_and_register():
     assert 0.5 < off_beats["on_groove"] < 0.6                                     # on the grid, but where the set has no hits
     assert fit.score_notes([(p + 36, at, n, v) for p, at, n, v in good], context, on_beats, "bass", bars=4)["register"] == 0.0
     assert fit.score_notes(good * 12, context, on_beats, "bass", bars=4)["density"] < 0.5
+    assert fit.score_notes(good[:1], context, on_beats, "arp", bars=4)["density"] < 0.1                # an arp of one note is empty
+    triplets = fit.score_notes([(33, n / 3, 0.2, 100) for n in range(12)], context, [1.0] * 16, "bass", bars=1)
+    assert 0.3 < triplets["on_groove"] < 0.8                                                           # off the sixteenths, not worthless
     assert fit.score_notes([], context)["notes"] == 0
     assert fit.total(a) == 1.0 and fit.total(wrong_key) < fit.total(a) and fit.total({}) == 0.0
 
@@ -174,6 +179,7 @@ def test_candidates_are_rendered_alone_scored_and_the_project_is_left_as_it_was(
     again = sr.Search(p, tmp_path, 4.0, 12.0)
     again.context()
     assert np.array_equal(again.context()["audio"], context["audio"])                               # the context is kept, not rendered twice
+    assert again.context()["left_out"] == context["left_out"] == []
     with pytest.raises(ProjectError):
         sr.Search(p, tmp_path, 8.0, 8.0)
 
@@ -227,3 +233,17 @@ result = {"roots": here["roots"], "scale": here["scale"], "sounds": [s["track"] 
     assert dry["ok"] and dry["result"] > 0 and not dry["committed"]
     bad = agent.execute(tmp_path, "song.try_parts(4, 12, [{'name': 'x', 'sound': {'devices': [{'plugin': {'format': 'vst3', 'bundle': '/tmp/evil.vst3'}}]}, 'notes': [(60, 0, 1, 100)]}])")
     assert not bad["ok"] and "evil" in bad["error"]               # a plugin path from a script is checked before any engine starts
+
+
+def test_a_song_the_search_cannot_read_bars_or_time_from_is_refused_not_looped_over(tmp_path):
+    for field, value in (("time_sig", [0, 4]), ("time_sig", [4, 0]), ("time_sig", []), ("tempo", 0)):
+        p = song()
+        p.records["project"][field] = value                 # past the document's own checks, as a damaged file would be
+        with pytest.raises(ProjectError):
+            sr.Search(p, tmp_path, 0.0, 16.0)
+    with pytest.raises(ProjectError):
+        sr.Search(song(), tmp_path, 0.0, 1e6)               # hours of audio are not a section
+    with pytest.raises(ProjectError):
+        sr.checked([{"name": "x", "notes": [[60, 0, 1, 100]], "sound": {"devices": [{"plugin": "x"}]}}], 8.0)
+    same = {"name": "twin", "total": 0.5, "candidate": {"notes": [(36, 0, 1, 100)]}}
+    assert len({id(r) for r in sr.pick([dict(same), dict(same)], keep=2)}) == 2

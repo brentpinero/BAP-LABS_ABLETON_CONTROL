@@ -22,6 +22,7 @@ import os
 import re
 import subprocess
 import sys
+import uuid
 from pathlib import Path
 from typing import Optional
 
@@ -268,6 +269,7 @@ def _run_engine(mode: str, job: dict, job_path: Path, timeout: float) -> dict:
     return report
 
 
+_PROBED: dict = {}             # (plugin, state, asked whether it swallows) -> it cannot be used
 FAILED_CHAIN = re.compile(r"^(master|track (\d+)): devices failed to load", re.M)
 
 
@@ -278,18 +280,24 @@ def unloadable(project: Project, directory: str | Path, owner: str, timeout: flo
     instrument ignores the audio it is given)."""
     directory, found = Path(directory), []
     rate = project.get("project").get("sample_rate", 48000)
-    tone = directory / "renders" / "probe_tone.wav"
+    mine = uuid.uuid4().hex[:8]                              # several renders may be probing at once
+    tone = directory / "renders" / f"probe_tone_{mine}.wav"
     tone.parent.mkdir(parents=True, exist_ok=True)
     sf.write(tone, 0.25 * np.sin(2 * np.pi * 220.0 * np.arange(rate) / rate), rate, subtype="FLOAT")
     for device in project.query("device", track=owner):
         if not playable(device) or native(device):
             continue
+        known = (json.dumps(device["plugin"], sort_keys=True), device.get("state"), swallows)
+        if known in _PROBED:                                # a plugin is asked once per process, not once per render
+            found += [device["id"]] * _PROBED[known]
+            continue
+        before = len(found)
         alone = Project.new(tempo=120, sample_rate=rate)
         with alone.transaction("render", "one device"):
             track = alone.add("track", name="probe")
             alone.add("clip", track=track, start=0.0, length=2.0, type="audio", file=str(tone))
             alone.add("device", track=track, **{k: device[k] for k in ("plugin", "params", "state") if k in device})
-        out = directory / "renders" / f"probe_{device['id']}.wav"
+        out = directory / "renders" / f"probe_{device['id']}_{mine}.wav"
         job = {**compile_job(alone, directory, 1.0), "output": str(out)}
         report = _run_engine("render", job, out.with_suffix(".job.json"), timeout)
         if "error" in report or _plugin_failures(report):
@@ -298,6 +306,7 @@ def unloadable(project: Project, directory: str | Path, owner: str, timeout: flo
             found.append(device["id"])
         for left in (out, out.with_suffix(".job.json")):
             left.unlink(missing_ok=True)
+        _PROBED[known] = len(found) > before
     tone.unlink(missing_ok=True)
     return found
 
@@ -319,17 +328,21 @@ def render_project(project: Project, directory: str | Path, out_wav: str | Path,
     made without them (a mix with one plugin missing says more than no mix). The same when the
     whole mix comes out silent because a plugin on the master swallows it."""
     out_wav = Path(out_wav)
+    if seconds is None and start:
+        seconds = max(0.1, mix_seconds(project) - start)   # to the song's end, not a whole song's length past `start`
     job = {**compile_job(project, directory, seconds, solo, start=start), "output": str(out_wav)}
     out_wav.parent.mkdir(parents=True, exist_ok=True)
     out_wav.unlink(missing_ok=True)                        # Tracktion's writer appends to an existing file
     report = _run_engine("render", job, out_wav.with_suffix(".job.json"), timeout)
+
+    def again(culprits: list) -> dict:                     # another chain may fail too, hence the call to itself
+        result = render_project(_without(project, culprits), directory, out_wav, seconds, timeout, solo, start, tolerate=True)
+        return {**result, "left_out": culprits + result.get("left_out", [])} if result["ok"] else result
     failed = FAILED_CHAIN.search(report.get("error", "")) if tolerate else None
     if failed:
         owner = "project" if failed.group(1) == "master" else job["track_ids"][int(failed.group(2))]
-        culprits = unloadable(project, directory, owner)
-        if culprits:                                       # another chain may fail too, hence the call to itself
-            again = render_project(_without(project, culprits), directory, out_wav, seconds, timeout, solo, start, tolerate=True)
-            return {**again, "left_out": culprits + again.get("left_out", [])} if again["ok"] else again
+        if culprits := unloadable(project, directory, owner):
+            return again(culprits)
     if "error" in report:
         return {"ok": False, "error": report["error"]}
     if _plugin_failures(report):
@@ -341,10 +354,8 @@ def render_project(project: Project, directory: str | Path, out_wav: str | Path,
         sr = job["sample_rate"]
         audio = np.zeros((int(job["seconds"] * sr), 2))
     if tolerate and job["master_chain"] and not np.any(audio):
-        culprits = unloadable(project, directory, "project", swallows=True)
-        if culprits:
-            again = render_project(_without(project, culprits), directory, out_wav, seconds, timeout, solo, start, tolerate=True)
-            return {**again, "left_out": culprits + again.get("left_out", [])} if again["ok"] else again
+        if culprits := unloadable(project, directory, "project", swallows=True):
+            return again(culprits)
     return {"ok": True, "output": str(out_wav) if out_wav.exists() else None, "silent": not out_wav.exists(),
             "missing_audio_clips": job["missing_audio_clips"],
             "sample_rate": sr, "tracks": len(job["project_tracks"]), "analysis": analyze(audio, sr)}

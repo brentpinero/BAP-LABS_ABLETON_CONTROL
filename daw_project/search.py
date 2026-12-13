@@ -19,6 +19,7 @@ Nothing here changes the project it is given.
 from __future__ import annotations
 
 import hashlib
+import json
 import math
 import time
 from concurrent.futures import ThreadPoolExecutor
@@ -36,6 +37,8 @@ DEVICE_FIELDS = ("plugin", "params", "state", "enabled", "sidechain")
 TARGET_UNDER_MIX = -8.0           # LU under the context a new part is offered at
 VARIETY_WEIGHT = 0.25             # how much being different from the options already picked counts
 MAX_CANDIDATES, MAX_NOTES = 64, 4000   # what one call may ask for
+MAX_SECTION_BEATS = 256.0              # 64 bars of 4/4
+KEPT_CONTEXTS = 4                      # rendered sections kept on disk
 
 
 class Search:
@@ -43,13 +46,18 @@ class Search:
                  preroll: float = 4.0):
         """`start`, `end`: the section in beats. `preroll`: beats rendered before it and thrown
         away, so that what rings into the section (tails, compressors already working) is there."""
-        if end <= start:
-            raise ProjectError("a section ends after it starts")
+        if not 0 < end - start <= MAX_SECTION_BEATS:
+            raise ProjectError(f"a section ends after it starts and is at most {MAX_SECTION_BEATS} beats long")
         self.project, self.directory = project, Path(directory).resolve()
         self.start, self.end, self.workers = float(start), float(end), workers
         head = project.get("project")
         self.tempo, self.rate = head["tempo"], head.get("sample_rate", 48000)
-        self.beats_per_bar = head.get("time_sig", [4, 4])[0] * 4.0 / head.get("time_sig", [4, 4])[1]
+        sig = head.get("time_sig", [4, 4])
+        if not (isinstance(sig, (list, tuple)) and len(sig) == 2 and all(isinstance(v, int) and 1 <= v <= 64 for v in sig)):
+            raise ProjectError(f"cannot read bars from the time signature {sig!r}")
+        if not (isinstance(self.tempo, (int, float)) and 20 <= self.tempo <= 999):
+            raise ProjectError(f"cannot read time from the tempo {self.tempo!r}")
+        self.beats_per_bar = sig[0] * 4.0 / sig[1]
         self.preroll = min(float(preroll), self.start)
         self.text = project.dumps()
         self.work = self.directory / "renders" / "search"
@@ -79,19 +87,21 @@ class Search:
         if self._context is None:
             began = time.time()
             key = hashlib.sha256(f"{self.text}|{self.start}|{self.end}|{self.preroll}".encode()).hexdigest()[:16]
-            cached = self.work / f"context_{key}.npy"
-            if cached.exists():
+            cached, note = self.work / f"context_{key}.npy", self.work / f"context_{key}.json"
+            if cached.exists() and note.exists():
                 audio = np.load(cached)
+                self.left_out.update(json.loads(note.read_text())["left_out"])
             else:
                 audio = self._render(self.project, f"context_{key}")
                 np.save(cached, audio)
+                note.write_text(json.dumps({"left_out": sorted(self.left_out)}))
+                for old in sorted(self.work.glob("context_*.npy"), key=lambda f: f.stat().st_mtime)[:-KEPT_CONTEXTS]:
+                    for file in self.work.glob(old.stem + ".*"):
+                        file.unlink(missing_ok=True)
             self._context = {"audio": audio, "left_out": sorted(self.left_out), "harmony": fit.harmony(self.project, self.start, self.end, self.beats_per_bar),
                              "groove": fit.groove(audio, self.rate, self.tempo, self.beats_per_bar)}
             self.timings["context_s"] = round(time.time() - began, 2)
         return self._context
-
-    def write(self, project: Project, candidate: dict) -> str:
-        return write_part(project, candidate, self.start, self.end)
 
     def score(self, candidate: dict, index: int = 0) -> dict:
         """One candidate, rendered alone and scored against the context."""
@@ -103,14 +113,14 @@ class Search:
         try:
             fork = Project.loads(self.text)
             with fork.transaction("search", result["name"]):
-                track = self.write(fork, candidate)
+                track = write_part(fork, candidate, self.start, self.end)
             audio = self._render(fork, f"candidate_{index:04d}", solo=track)
             heard = fit.score_audio(audio, context["audio"], self.rate)
             scores.update(heard)
             if heard.get("lu_under_mix") is not None:      # the fader that would put it at the level a part is offered at
                 result["suggested_volume_db"] = round(fork.get(track).get("volume_db", 0.0) + TARGET_UNDER_MIX - heard["lu_under_mix"], 1)
-        except ProjectError as e:
-            result["error"] = str(e)[:300]
+        except Exception as e:  # noqa: BLE001  (one bad candidate is a result, never the end of the search)
+            result["error"] = f"{type(e).__name__}: {e}"[:300]
         result.update(scores=scores, total=0.0 if "error" in result or scores.get("silent") else fit.total(scores))
         return result
 
@@ -145,6 +155,9 @@ def checked(candidates: Sequence, length: float) -> List[dict]:
                 raise ProjectError(f"candidate {i}: note {list(n)} is outside the section or the MIDI range")
             notes.append((int(pitch), float(start), float(span), float(velocity)))
         sound = c.get("sound")
+        if isinstance(sound, dict) and isinstance(sound.get("devices"), list) and "like" not in sound:
+            if not all(isinstance(d, dict) and isinstance(d.get("plugin"), dict) for d in sound["devices"]):
+                raise ProjectError(f"candidate {i}: each device is a dict with a \"plugin\" dict")
         if not isinstance(sound, dict) or not (isinstance(sound.get("like"), str) or isinstance(sound.get("devices"), list)):
             raise ProjectError(f"candidate {i}: \"sound\" is {{\"like\": track}} or {{\"devices\": [...]}}")
         clean.append({"name": str(c.get("name", f"candidate {i}"))[:80], "role": c.get("role", "any") if c.get("role") in fit.ROLES else "any",
@@ -166,14 +179,14 @@ def write_part(project: Project, candidate: dict, start: float, end: float) -> s
         devices, volume = [{k: d[k] for k in DEVICE_FIELDS if k in d} for d in sound.get("devices", []) if isinstance(d, dict)], 0.0
     if not any("plugin" in d and rd.playable(d) for d in devices):
         raise ProjectError(f"{candidate.get('name')!r}: its sound holds no device that plays")
-    track = project.add("track", name=candidate.get("name", "candidate"), volume_db=candidate.get("volume_db", volume), pan=0.0, mute=False)
+    borrowed = {"sound_from": sound["like"]} if "like" in sound else {}       # where recs.py finds the sound in the Live set
+    track = project.add("track", name=candidate.get("name", "candidate"), volume_db=candidate.get("volume_db", volume), pan=0.0, mute=False, **borrowed)
     for order, device in enumerate(devices):
         project.add("device", track=track, order=float(order), **device)
     clip = project.add("clip", track=track, start=start, length=end - start, type="midi")
-    for pitch, at, length, velocity in candidate["notes"]:
-        if 0 <= at < end - start:
-            project.add("note", clip=clip, pitch=int(pitch), start=float(at), length=float(min(length, end - start - at)),
-                        velocity=max(1, min(127, int(round(velocity)))))
+    for pitch, at, length, velocity in candidate["notes"]:  # checked() has bounded them
+        project.add("note", clip=clip, pitch=int(pitch), start=float(at), length=float(min(length, end - start - at)),
+                    velocity=max(1, min(127, int(round(velocity)))))
     return track
 
 

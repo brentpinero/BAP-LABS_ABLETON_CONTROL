@@ -309,6 +309,18 @@ def insert_device(ctx, params):
     return _quietly(ctx, params, work)
 
 
+def load_preset(ctx, params):
+    """A browser item (a preset file in the User Library, by its uri) onto a track, at the end of
+    its chain. Live only loads onto the selected track, so the selection is moved there for the
+    call and put back, like every other write here."""
+    index = params.get("track_index", 0)
+
+    def work():
+        loaded = ctx._load_browser_item(index, params["item_uri"])
+        return {"item": loaded.get("item_name"), "devices": loaded.get("devices_after", [])}
+    return _quietly(ctx, params, work)
+
+
 def fill_track(ctx, params):
     """Sets up a track in one go: name, colour, mute, level, pan, and MIDI clips with their
     notes ([{start, length, name, notes: [{pitch, start, length, velocity}]}])."""
@@ -374,4 +386,4 @@ def batch(ctx, params):
 READS = {"get_set_snapshot": get_set_snapshot, "get_user_state": get_user_state,
          "get_parameter_displays": get_parameter_displays, "probe_api": probe_api}
 WRITES = {"create_track": create_track, "duplicate_track": duplicate_track, "insert_device": insert_device,
-          "fill_track": fill_track, "undo": undo, "show_message": show_message, "batch": batch}
+          "fill_track": fill_track, "load_preset": load_preset, "undo": undo, "show_message": show_message, "batch": batch}

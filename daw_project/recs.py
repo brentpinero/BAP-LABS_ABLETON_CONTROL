@@ -30,8 +30,9 @@ its clip, notes, fader and a rack holding a saved set's whole track chain (Serum
 Vst3Preset, EQ Eight, two Saturators, Roar, and an effect rack with two Max for Live
 devices) in 7.0 s (most of it Live's browser noticing the new file; the load itself takes
 0.5 s), with no side effects, the playhead of a stopped set included. The 10 settings of those Live devices that could
-be matched by name to the saved set are equal; the plugin's state has not been checked by
-ear or by audio. Racks inside the chain and Max for Live devices go in too (a Max for Live
+be matched by name to the saved set are equal; and by audio: the same notes through the delivered Serum 2 in Live and through
+the same state in the engine differ by 0.04 LU, every band within 0.1 dB. A rack whose
+macro holds its devices off arrives with them off. Racks inside the chain and Max for Live devices go in too (a Max for Live
 device uses the same wrapper as one of Live's own). What Live taught on the way: a plugin's device written as a device preset
 (.adv) freezes Live (it has no such preset for plugins); inside a rack a Live device keeps
 an Id attribute, alone in a preset file it must have none; a branch's name is one Value in

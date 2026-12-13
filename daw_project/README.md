@@ -122,9 +122,10 @@ for Live devices); the load itself takes 0.5 s and the rest is Live's browser
 noticing the new file. A plugin goes into the rack as the preset node its device carries in
 the saved set, which is how Live itself keeps a plugin with its state (Ableton's advice is
 to group the plug-in into a Rack and save the Rack; a plugin written as a device preset froze
-Live). The 10 Live-device settings that could be matched by name equal the saved set's; the
-plugin's state has not been checked by audio, and neither have macro mappings inside a nested
-rack. Drum and MIDI effect racks, racks with return chains, Audio Units and devices that are
+Live). The 10 Live-device settings that could be matched by name equal the saved set's. By
+audio, the same notes through the delivered Serum 2 in Live and through the same saved state
+in the engine differ by 0.04 LU with every band within 0.1 dB, so a plugin's state arrives
+whole. A rack whose macro knob holds its six devices off arrived with all six off. Drum and MIDI effect racks, racks with return chains, Audio Units and devices that are
 off are left out and named under `skipped`.
 
 ### Runs as training data

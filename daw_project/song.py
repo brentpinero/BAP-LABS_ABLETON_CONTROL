@@ -463,6 +463,14 @@ class Song:
         """Add the song's MIDI tracks (all, or the ones named) to the set open in Ableton Live as new tracks named "AI ..."; nothing already there is changed. Only where the user has switched pushing on."""
         return self.host.push_to_live(self.project.dumps(), None if tracks is None else list(tracks))
 
+    def recommend(self, tracks: Iterable[str], request: str) -> dict:
+        """Put the named tracks (best first) into the "Recs" group of the set open in Ableton Live, muted, each with its notes, fader and borrowed sound; nothing else there is touched. `request`: the producer's ask, used for the names."""
+        return self.host.recommend(self.project.dumps(), [self.find(t) for t in tracks], request)
+
+    def recs_outcomes(self) -> dict:
+        """What the producer did with the parts last put in Recs: each kept, edited, deleted or untouched, read from Live."""
+        return self.host.recs_outcomes()
+
     # ---- history --------------------------------------------------------------------------
     def history(self, limit: int = 10) -> List[dict]:
         """The latest committed changes, newest first: author, label, records touched."""

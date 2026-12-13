@@ -127,6 +127,24 @@ plugin's state has not been checked by audio, and neither have macro mappings in
 rack. Drum and MIDI effect racks, racks with return chains, Audio Units and devices that are
 off are left out and named under `skipped`.
 
+### Runs as training data
+
+`song.recommend(tracks, request)` is the delivery above from inside a script, and
+`song.recs_outcomes()` reads back what the producer did with the latest delivery. The MCP
+server writes every run to `trajectories/runs.jsonl` in the project folder (`trajectory.py`),
+one JSON line per event:
+
+| Event | Holds |
+|---|---|
+| `step` | a script's code, label, result and diff, each engine call with its reply (the scores of every candidate tried), and the set in counts |
+| `delivery` | the request and each part as Live was given it: name, notes, fader |
+| `outcome` | each part as kept (unmuted or moved out of Recs), edited, deleted or untouched, and the preference that follows (kept over deleted) |
+
+A renamed part is found by its notes. The project's own document is never copied into the
+log. Run in Live 12.4.17 on a scratch set: two parts delivered, one unmuted and one deleted,
+read back as kept and deleted with the selection and playhead as before. Outcomes are read
+when a script asks; nothing watches the Recs group on its own yet.
+
 ## A project directory
 
 | Path | Keep in git? |

@@ -28,6 +28,8 @@ from typing import List, Optional
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import fit  # noqa: E402
+import recs  # noqa: E402
+import trajectory  # noqa: E402
 import handoff  # noqa: E402
 import render as rd  # noqa: E402
 import search  # noqa: E402
@@ -40,7 +42,7 @@ SANDBOX_EXEC = "/usr/bin/sandbox-exec"
 SANDBOX_PROFILE = '(version 1)(allow default)(deny network*)(deny file-write*)(allow file-write* (literal "/dev/null"))'
 # what a script may ask of LocalHost
 HOST_OPS = ("render", "plugin_parameters", "freeze_audio", "reverse_audio", "play", "stop", "seek", "position",
-            "export_midi", "push_to_live", "section_context", "try_parts")
+            "export_midi", "push_to_live", "section_context", "try_parts", "recommend", "recs_outcomes")
 DIFF_LIMIT = 200
 MAX_NEW_BLOB_BYTES = 256 * 1024 * 1024       # presets one script may add
 
@@ -192,7 +194,8 @@ class Transport:
 class LocalHost:
     """Engine operations for a Song, run in this process against the project directory."""
 
-    def __init__(self, directory: str | Path, dry_run: bool = False, transport: Optional[Transport] = None, live=None):
+    def __init__(self, directory: str | Path, dry_run: bool = False, transport: Optional[Transport] = None, live=None, record=None):
+        self.record = record or trajectory.Recorder(directory)
         self.directory, self.dry_run, self.transport, self.live = Path(directory), dry_run, transport, live
         self.work = self.directory / "renders"
 
@@ -207,6 +210,34 @@ class LocalHost:
             raise ProjectError("a dry run sends nothing to Live")
         with self.live() as client:
             return handoff.push_to_live(Project.loads(document), client, only)
+
+    def _connected(self):
+        if self.live is None:
+            raise ProjectError("Live is switched off here (the server needs DAW_LIVE_PUSH=1)")
+        return self.live()
+
+    def recommend(self, document: str, tracks: list, request: str) -> dict:
+        """Into the Recs group of the set open in Live, and into the trajectory."""
+        if self.dry_run:
+            raise ProjectError("a dry run sends nothing to Live")
+        project = Project.loads(document)
+        with self._connected() as client:
+            saved = client.send("get_set_snapshot", {"params": "none", "clips": False, "count": 0}).get("file_path") or ""
+            result = recs.deliver(client, project, tracks, str(request), als=saved if saved and Path(saved).exists() else None)
+        parts = [dict(recs.part(project, track, entry["name"]), track=track) for track, entry in zip(tracks, result["delivered"])]
+        self.record.write("delivery", request=str(request), parts=parts, result=result)
+        return result
+
+    def recs_outcomes(self) -> dict:
+        """What the producer did with the latest delivery, read from Live and added to the trajectory."""
+        delivered = self.record.events("delivery")
+        if not delivered:
+            raise ProjectError("nothing has been delivered to Recs from this project yet")
+        with self._connected() as client:
+            snapshot = client.send("get_set_snapshot", {"params": "none", "clips": True})
+        found = trajectory.outcomes(delivered[-1], snapshot)
+        self.record.write("outcome", request=delivered[-1]["request"], delivered_at=delivered[-1]["at"], **found)
+        return found
 
     def _live(self, document: str) -> rd.EngineSession:
         """The live engine holding the script's current song (play and seek)."""
@@ -305,11 +336,24 @@ def _diff(before: str, after: str) -> List[str]:
 
 
 def execute(directory: str | Path, code: str, author: str = "agent", label: str = "", dry_run: bool = False,
-            timeout: float = 300, sandbox: bool = True, transport: Optional[Transport] = None, live=None) -> dict:
+            timeout: float = 300, sandbox: bool = True, transport: Optional[Transport] = None, live=None,
+            record: Optional[trajectory.Recorder] = None) -> dict:
     """Runs `code` against the project in `directory` (see TOOLS for the contract). `transport`:
     the live engine scripts may play through; after a commit it is given the new song. `live`:
     a callable giving a connected Live client (a context manager with `send`); without it scripts
-    cannot push to Ableton Live."""
+    cannot push to Ableton Live. `record`: where the run is written down as training data."""
+    ops: list = []
+    result = _execute(directory, code, author, label, dry_run, timeout, sandbox, transport, live, record, ops)
+    if record is not None:
+        try:
+            record.write("step", author=author, label=label, dry_run=dry_run, code=code, ops=ops, result=trajectory.brief(result),
+                         set=trajectory.summary(Project.load(directory)))
+        except (OSError, ProjectError, ValueError):
+            pass                                           # a run is never failed by its own log
+    return result
+
+
+def _execute(directory, code, author, label, dry_run, timeout, sandbox, transport, live, record, ops) -> dict:
     directory = Path(directory).resolve()
     before = (directory / FILE).read_text(encoding="utf-8")
     command = [sys.executable, str(RUNNER), str(directory), author, label]
@@ -320,7 +364,7 @@ def execute(directory: str | Path, code: str, author: str = "agent", label: str 
                              env={**os.environ, "PYTHONDONTWRITEBYTECODE": "1"})
     watchdog = threading.Timer(timeout, child.kill)
     watchdog.start()
-    host, done = LocalHost(directory, dry_run, transport, live), None
+    host, done = LocalHost(directory, dry_run, transport, live, record), None
     try:
         child.stdin.write(json.dumps({"code": code}) + "\n")
         child.stdin.flush()
@@ -335,6 +379,7 @@ def execute(directory: str | Path, code: str, author: str = "agent", label: str 
                 reply = {"value": getattr(host, message["op"])(*message["args"])}
             except (ProjectError, OSError, ValueError, LookupError, TypeError, RuntimeError, ArithmeticError, AttributeError) as e:
                 reply = {"raise": f"{type(e).__name__}: {e}"}        # raised inside the script
+            ops.append({"op": message["op"], "args": trajectory.brief(message.get("args", [])), **trajectory.brief(reply)})
             child.stdin.write(json.dumps(reply) + "\n")
             child.stdin.flush()
     except (BrokenPipeError, json.JSONDecodeError):

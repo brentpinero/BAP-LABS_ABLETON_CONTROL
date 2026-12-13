@@ -24,6 +24,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from mcp.server.fastmcp import FastMCP  # noqa: E402
 
 import agent  # noqa: E402
+import trajectory  # noqa: E402
 from project import FILE, Project  # noqa: E402
 
 DESCRIPTIONS = {t["name"]: t["description"] for t in agent.TOOLS}
@@ -37,6 +38,7 @@ def build(directory: str | Path, author: str = "agent") -> FastMCP:
     transport = agent.Transport(directory, os.environ.get("DAW_ENGINE_DEVICE", "coreaudio"))
     atexit.register(transport.close)
     server.transport = transport                           # for whoever embeds the server
+    record = trajectory.Recorder(directory)                # every run is kept as training data, beside the project
     live = None
     if os.environ.get("DAW_LIVE_PUSH") == "1":
         sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "harness"))
@@ -49,7 +51,8 @@ def build(directory: str | Path, author: str = "agent") -> FastMCP:
 
     @server.tool(description=DESCRIPTIONS["execute"])
     def execute(code: str, label: str = "", dry_run: bool = False) -> dict:
-        return agent.execute(directory, code, author=author, label=label, dry_run=dry_run, transport=transport, live=live)
+        return agent.execute(directory, code, author=author, label=label, dry_run=dry_run, transport=transport, live=live,
+                             record=record)
 
     return server
 

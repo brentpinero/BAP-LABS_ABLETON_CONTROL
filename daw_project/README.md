@@ -171,3 +171,25 @@ python -m pytest daw_project -q
 Rendering and playback need the engine built (`daw_engine/CMakeLists.txt` lists the steps) and
 the plugin host helper (`daw_bench/host_bakeoff/README.md`); those tests skip when they are
 missing. Tests play into a silent virtual device, never the speakers.
+
+## Judging parts: measured, not assumed
+
+`judge_bench.py` tests a judge where the answer is known. A part the producer wrote is taken out of
+an 8-bar window of a set (with any layers of it), and the judge ranks it against 13 wrong versions:
+transposed, shifted off the grid, pitches scrambled, a part from another set, and generic lines.
+`judge.py` is a judge whose weights are fitted on those cases and tested on sets left out of the fitting.
+
+81 held-out parts from 10 sets (chance of ranking the real part first: 7%):
+
+| Judge | Real part first | In the first three | Beats generic lines | Beats a transposed copy |
+|---|---|---|---|---|
+| `fit.py`, hand-set weights (picked the first delivery) | 10% | 53% | 37% | 93% |
+| `judge.py`, fitted, on sets left out | 57% | 79% | 82% | 95% |
+| the same, generic lines never seen in fitting | | | 72% | |
+
+Known limits. One producer's sets, and 81 cases. Notes only: the judge does not hear the sound, and
+it does not know when a role is already filled. On the section of the first real delivery it scores
+two of the three rejected lines inside the range of the section's own parts, so it is a filter for
+wrong notes, not yet a judge of what belongs. The audio half is not built.
+
+    python daw_project/judge_bench.py <project dir> ... [--save]

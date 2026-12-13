@@ -57,7 +57,7 @@ def notes_in(project: Project, start: float, end: float, pitched: bool = True) -
     from pitched tracks (or, with pitched=False, from every track). Muted tracks and clips are left out."""
     found = []
     for track in project.query("track"):
-        if track.get("mute") or (pitched and is_drums(project, track)):
+        if track.get("mute") or track.get("sound_from") or (pitched and is_drums(project, track)):   # the search's own earlier parts are not the song
             continue
         for clip in project.query("clip", track=track["id"], type="midi"):
             if clip.get("mute") or clip["start"] >= end or clip["start"] + clip["length"] <= start:
@@ -92,8 +92,11 @@ def harmony(project: Project, start: float, end: float, beats_per_bar: float = 4
     """What a new part has to agree with between two beats: the key (read from the whole set's
     pitched notes, so a short section does not mislead) and each bar's root (the pitch class of
     the lowest notes sounding in it, None for a bar with none)."""
-    everything = notes_in(project, 0.0, float("inf"))
-    here = notes_in(project, start, end)
+    return harmony_of(notes_in(project, 0.0, float("inf")), notes_in(project, start, end), start, end, beats_per_bar)
+
+
+def harmony_of(everything: list, here: list, start: float, end: float, beats_per_bar: float = 4.0) -> dict:
+    """harmony() from note lists: `everything` the set's pitched notes, `here` those sounding in the section."""
     roots = []
     bar = start
     while bar < end - 1e-9:

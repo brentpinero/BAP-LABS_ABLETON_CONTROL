@@ -30,6 +30,7 @@ import numpy as np
 import soundfile as sf
 
 import fit
+import judge as jd
 import render as rd
 from project import Project, ProjectError
 
@@ -62,6 +63,7 @@ class Search:
         self.text = project.dumps()
         self.work = self.directory / "renders" / "search"
         self._context: Optional[dict] = None
+        self._cases: dict = {}             # the judge's case for this section, by role
         self.left_out: set = set()         # devices the plugin host could not load: rendered without, and said so
         self.timings = {"context_s": 0.0, "candidates": 0, "candidates_s": 0.0}
 
@@ -107,9 +109,15 @@ class Search:
         """One candidate, rendered alone and scored against the context."""
         context = self.context()
         notes = [tuple(n) for n in candidate["notes"]]
-        scores = fit.score_notes(notes, context["harmony"], context["groove"], candidate.get("role", "any"),
+        role = candidate.get("role", "any")
+        scores = fit.score_notes(notes, context["harmony"], context["groove"], role,
                                  (self.end - self.start) / self.beats_per_bar, self.beats_per_bar)
         result = {"name": candidate.get("name", f"candidate {index}"), "candidate": candidate}
+        weights = jd.load()
+        if weights is not None and notes:                   # the fitted judge, where its weights are there (judge_bench.py --save)
+            if role not in self._cases:
+                self._cases[role] = jd.case_for(self.project, self.start, self.end, role, context["groove"], self.beats_per_bar)
+            scores["judged"] = jd.over_generic(notes, self._cases[role], weights)
         try:
             fork = Project.loads(self.text)
             with fork.transaction("search", result["name"]):
@@ -121,7 +129,7 @@ class Search:
                 result["suggested_volume_db"] = round(fork.get(track).get("volume_db", 0.0) + TARGET_UNDER_MIX - heard["lu_under_mix"], 1)
         except Exception as e:  # noqa: BLE001  (one bad candidate is a result, never the end of the search)
             result["error"] = f"{type(e).__name__}: {e}"[:300]
-        result.update(scores=scores, total=0.0 if "error" in result or scores.get("silent") else fit.total(scores))
+        result.update(scores=scores, total=0.0 if "error" in result or scores.get("silent") else scores.get("judged", fit.total(scores)))
         return result
 
     def run(self, candidates: Sequence[dict]) -> List[dict]:

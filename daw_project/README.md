@@ -193,3 +193,20 @@ two of the three rejected lines inside the range of the section's own parts, so 
 wrong notes, not yet a judge of what belongs. The audio half is not built.
 
     python daw_project/judge_bench.py <project dir> ... [--save]
+
+### The same test on sound
+
+`stem_bench.py` holds a track's rendered stem out of an 8-bar window, sums the other tracks as the
+context, and ranks the real stem against 8 wrong versions at the same loudness (pitch-shifted,
+shifted in time, another track's stem from another window). Three signal-only judges on 120 cases
+from one song's 69 stems (chance of first: 11%):
+
+| Judge | Real stem first | Beats transposed | Beats shifted | Beats foreign |
+|---|---|---|---|---|
+| `smooth` (roughness against the context) | 6% | 63% | 68% | 51% |
+| `in_tune` (pitch-class agreement) | 21% | 64% | 54% | 51% |
+| `in_time` (onset agreement) | 19% | 70% | 76% | 48% |
+
+None of them is a judge. They are weak tie-breakers at best on this material (dense, bass-heavy,
+many layers). The foreign versions come from the same song, so a coin there is partly fair. A
+learned stem-coherence model is the candidate for this half and has not been run.

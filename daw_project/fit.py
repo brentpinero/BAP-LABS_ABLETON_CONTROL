@@ -39,7 +39,9 @@ ROLES = {"bass": {"range": (24, 55), "density": (1, 12)}, "lead": {"range": (55,
          "arp": {"range": (48, 96), "density": (4, 32)}, "any": {"range": (24, 108), "density": (0.25, 32)}}
 # "level" is reported but not counted: the search sets a candidate's fader itself, so the level
 # it happened to be rendered at says nothing about the idea
-TOTAL = {"in_key": 0.25, "on_roots": 0.15, "on_groove": 0.25, "register": 0.1, "density": 0.05, "clear": 0.2}
+TOTAL = {"in_key": 0.1, "with_section": 0.2, "on_roots": 0.1, "on_groove": 0.25, "register": 0.1, "density": 0.05, "clear": 0.2}
+BASS_TOP = 52                                             # notes up to here count as the section's bass
+HEARD = 0.04                                              # a pitch class with this share of a section's sounding time belongs to it
 LEVEL_UNDER_MIX = (-14.0, -3.0)                           # LU under the context where a single part usually sits
 
 
@@ -107,7 +109,67 @@ def harmony(project: Project, start: float, end: float, beats_per_bar: float = 4
         else:
             roots.append(None)
         bar += beats_per_bar
-    return {**key_of(everything), "roots": roots, "notes": len(here), "notes_in_set": len(everything)}
+    weight = np.zeros(12)                                  # what the section itself plays, whatever the set's key
+    for p, at, length, _ in here:
+        weight[p % 12] += min(at + length, end) - max(at, start)
+    tones = [[int(pc), round(float(weight[pc] / weight.sum()), 3)] for pc in np.argsort(-weight) if weight[pc] > 0] if weight.sum() else []
+    return {**key_of(everything), "roots": roots, "tones": tones, "notes": len(here), "notes_in_set": len(everything)}
+
+
+def _sound(project: Project, track: dict) -> Optional[str]:
+    """The instrument on a track and which of its saved states it holds: "Serum 2 064e85"."""
+    for device in sorted(project.query("device", track=track["id"]), key=lambda d: d.get("order", 0.0)):
+        plugin = device.get("plugin") or {}
+        if plugin.get("format") not in (None, "native") or plugin.get("kind") == "sampler":
+            state = str(device.get("state", ""))
+            return f"{plugin.get('class_name') or plugin.get('kind')} {state.split(':')[-1][:6]}".strip()
+    return None
+
+
+def arrangement(project: Project, start: float, end: float, beats_per_bar: float = 4.0) -> dict:
+    """The section as it is written, for whoever writes a part into it: every track that plays
+    there ("parts": name, midi or audio, drums, and for MIDI its note count, range, pitch classes
+    by weight, where in the bar it hits, the bars it plays in, its sound), the pitch classes of
+    the bass register by share, where in the bar the bass already hits, each bar's pitch
+    classes, and how many different sounds play the pitched parts."""
+    step = beats_per_bar / STEPS
+    bars = max(1, int(math.ceil((end - start) / beats_per_bar - 1e-9)))
+    bass, bass_steps = np.zeros(12), np.zeros(STEPS)
+    by_bar = [np.zeros(12) for _ in range(bars)]
+    parts = []
+    for track in project.query("track"):
+        if track.get("mute") or track.get("sound_from"):   # the search's own earlier parts are not the song
+            continue
+        clips = [c for c in project.query("clip", track=track["id"])
+                 if not c.get("mute") and c["start"] < end and c["start"] + c["length"] > start]
+        if not clips:
+            continue
+        drums = is_drums(project, track)
+        notes = [(n["pitch"], c["start"] + n["start"] - start, n["length"]) for c in clips if c.get("type") == "midi"
+                 for n in project.query("note", clip=c["id"]) if start <= c["start"] + n["start"] < end]
+        part = {"track": track["id"], "name": track.get("name", ""), "kind": "midi" if notes else "audio", "drums": drums, "clips": len(clips)}
+        if notes:
+            hits, tones = np.zeros(STEPS), np.zeros(12)
+            for pitch, at, length in notes:
+                hits[int(round(at / step)) % STEPS] += 1
+                if not drums:
+                    tones[pitch % 12] += max(length, 0.05)
+                    by_bar[min(bars - 1, int(at // beats_per_bar))][pitch % 12] += max(length, 0.05)
+                    if pitch <= BASS_TOP:
+                        bass[pitch % 12] += max(length, 0.05)
+                        bass_steps[int(round(at / step)) % STEPS] += 1
+            part.update(notes=len(notes), low=min(n[0] for n in notes), high=max(n[0] for n in notes),
+                        tones=[int(pc) for pc in np.argsort(-tones) if tones[pc] > 0][:4],
+                        steps=[round(float(h / hits.max()), 2) for h in hits],
+                        bars=sorted({int(at // beats_per_bar) + 1 for _, at, _ in notes}), sound=_sound(project, track))
+        parts.append(part)
+    share = lambda w: [[int(pc), round(float(w[pc] / w.sum()), 3)] for pc in np.argsort(-w) if w[pc] > 0] if w.sum() else []
+    pitched = [p for p in parts if p["kind"] == "midi" and not p["drums"]]
+    return {"parts": parts, "bass_tones": share(bass),
+            "bass_steps": [round(float(h / bass_steps.max()), 2) for h in bass_steps] if bass_steps.max() else [0.0] * STEPS,
+            "bars": [[int(pc) for pc in np.argsort(-w) if w[pc] > 0] for w in by_bar],
+            "bass_parts": sum(1 for p in pitched if p["low"] <= BASS_TOP),
+            "sounds_in_use": len({p["sound"] for p in pitched if p["sound"]})}
 
 
 def groove(audio: np.ndarray, rate: int, tempo: float, beats_per_bar: float = 4.0) -> list:
@@ -154,7 +216,11 @@ def score_notes(notes: Sequence, context: dict, weights: Optional[Sequence[float
     low, high = ROLES.get(role, ROLES["any"])["range"]
     per_bar = len(notes) / bars
     least, most = ROLES.get(role, ROLES["any"])["density"]
-    return {"in_key": round(in_key, 3), "on_roots": round(agree / judged, 3) if judged else 0.5,
+    section = {}
+    if context.get("notes", 0) >= 8 and context.get("tones"):   # enough written here to say what belongs
+        heard = {pc for pc, part in context["tones"] if part >= HEARD}
+        section = {"with_section": round(sum(max(length, 0.05) for pitch, _, length, _ in notes if pitch % 12 in heard) / sounding, 3)}
+    return {**section, "in_key": round(in_key, 3), "on_roots": round(agree / judged, 3) if judged else 0.5,
             "on_groove": round(float(np.mean(on_grid)) * (0.5 + 0.5 * float(np.mean(hits))), 3),
             "register": round(sum(low <= pitch <= high for pitch, _, _, _ in notes) / len(notes), 3),
             "density": round(per_bar / least if per_bar < least else _window(per_bar, least, most, max(1.0, most)), 3),

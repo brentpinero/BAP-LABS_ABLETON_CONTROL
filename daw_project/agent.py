@@ -279,6 +279,7 @@ class LocalHost:
         found = self._search(document, start, end)
         context = found.context()
         return {**context["harmony"], "groove": context["groove"], "sounds": fit.sounds(found.project),
+                "arrangement": fit.arrangement(found.project, found.start, found.end, found.beats_per_bar),
                 "left_out": context["left_out"], "seconds": found.timings["context_s"]}
 
     def try_parts(self, document: str, start: float, end: float, candidates: list, keep: int = 3) -> dict:

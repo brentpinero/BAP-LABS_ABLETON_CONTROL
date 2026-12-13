@@ -247,3 +247,38 @@ def test_a_song_the_search_cannot_read_bars_or_time_from_is_refused_not_looped_o
         sr.checked([{"name": "x", "notes": [[60, 0, 1, 100]], "sound": {"devices": [{"plugin": "x"}]}}], 8.0)
     same = {"name": "twin", "total": 0.5, "candidate": {"notes": [(36, 0, 1, 100)]}}
     assert len({id(r) for r in sr.pick([dict(same), dict(same)], keep=2)}) == 2
+
+
+def test_the_section_is_read_as_written_and_a_part_is_scored_against_its_own_tones():
+    p = Project.new(tempo=126)
+    with p.transaction("test", "a riff on two neighbouring notes, traded between sounds"):
+        for n, (name, state) in enumerate((("stab a", "sha256:aaaaaa11"), ("stab b", "sha256:bbbbbb22"))):
+            t = p.add("track", name=name)
+            p.add("device", track=t, plugin={"format": "vst3", "bundle": "/x/Serum2.vst3", "class_name": "Serum 2"}, state=state)
+            c = p.add("clip", track=t, start=0.0, length=16.0, type="midi")
+            for bar in range(4):
+                p.add("note", clip=c, pitch=27, start=bar * 4.0 + n * 2.0, length=1.0, velocity=100)       # D#
+                p.add("note", clip=c, pitch=28, start=bar * 4.0 + n * 2.0 + 1.0, length=0.5, velocity=100)  # E, a semitone up
+        drums = p.add("track", name="Kick")
+        c = p.add("clip", track=drums, start=0.0, length=16.0, type="midi")
+        for beat in range(16):
+            p.add("note", clip=c, pitch=60, start=float(beat), length=0.25, velocity=110)
+        p.add("clip", track=p.add("track", name="vocal"), start=0.0, length=16.0, type="audio", file="v.wav")
+        quiet = p.add("track", name="muted idea", mute=True)
+        p.add("note", clip=p.add("clip", track=quiet, start=0.0, length=4.0, type="midi"), pitch=50, start=0.0, length=4.0, velocity=100)
+    found = fit.arrangement(p, 0.0, 16.0)
+    parts = {x["name"]: x for x in found["parts"]}
+    assert sorted(parts) == ["Kick", "stab a", "stab b", "vocal"]                       # what plays; not the muted idea
+    assert parts["vocal"]["kind"] == "audio" and parts["Kick"]["drums"] and parts["stab a"]["tones"] == [3, 4]
+    assert parts["stab a"]["sound"] == "Serum 2 aaaaaa" and parts["stab b"]["sound"] == "Serum 2 bbbbbb" and found["sounds_in_use"] == 2
+    assert parts["stab b"]["steps"][8] == 1.0 and parts["stab a"]["bars"] == [1, 2, 3, 4] and (parts["stab a"]["low"], parts["stab a"]["high"]) == (27, 28)
+    assert [pc for pc, _ in found["bass_tones"]] == [3, 4] and found["bass_parts"] == 2 and found["bars"][0] == [3, 4]
+    assert found["bass_steps"][0] == 1.0 and found["bass_steps"][2] == 0.0             # the bass hits on the beat, never a sixteenth after it
+    context = fit.harmony(p, 0.0, 16.0)
+    assert [pc for pc, _ in context["tones"]] == [3, 4]
+    riff = [(39, bar * 4.0, 1.0, 100) for bar in range(4)] + [(40, bar * 4.0 + 1.0, 0.5, 100) for bar in range(4)]    # D# and E, as written
+    scale = [(39, bar * 4.0, 1.0, 100) for bar in range(4)] + [(46, bar * 4.0 + 1.0, 0.5, 100) for bar in range(4)]   # D# and its fifth: "in key", not in the song
+    assert fit.score_notes(riff, context, role="bass")["with_section"] == 1.0
+    assert fit.score_notes(scale, context, role="bass")["with_section"] < 0.7
+    assert fit.total(fit.score_notes(riff, context, role="bass")) > fit.total(fit.score_notes(scale, context, role="bass"))
+    assert "with_section" not in fit.score_notes(riff, {**context, "notes": 3}, role="bass")   # too little written to judge by

@@ -19,8 +19,14 @@ producer (any group whose name starts with "Recs"). Without one the parts are ad
 end of the set, ungrouped, and the result says so.
 
 `live` is the Remote Script client (`send(command, params)`); the commands used are in
-harness/AbletonMCP_Extended/mirror_commands.py. State on 2026-12-12: tested against a
-stand-in for Live only; not yet run against Live itself.
+harness/AbletonMCP_Extended/mirror_commands.py.
+
+State on 2026-12-12, Live 12.4.17, a scratch set: tracks, clips, notes, faders, the group's
+new name and the side-effect check ran clean (2.0 s, no side effects). Loading a third-party
+plugin's device as a preset file made this way froze Live twice (it never answered again and
+had to be force-quit), so plugin devices are NOT loaded: they are named under "skipped" until
+another route is proven. Loading Live's own devices this way is proven by the capture tooling
+(daw_bench/device_match) but has not been run through deliver() yet.
 """
 from __future__ import annotations
 
@@ -44,6 +50,7 @@ from project import Project, ProjectError  # noqa: E402
 GROUP = "Recs"
 FOLDER = "Recs sounds"                     # in the User Library, under Presets/Audio Effects
 BROWSER_PATH = "user_library/Presets/Audio Effects/" + FOLDER
+PLUGIN_TAGS = ("PluginDevice", "AuPluginDevice")   # third-party plugins: not loaded as preset files (they froze Live)
 COLOR = 13                                 # Live's colour index for the group while it holds something new
 # what a delivery must leave exactly as it found it (get_user_state); track numbers are compared by name
 UNTOUCHED = ("detail_clip", "focused_view", "visible", "playing", "record", "loop", "tempo")
@@ -86,6 +93,9 @@ def sound_presets(als: str | Path, live_track_id: str) -> List[dict]:
         raise ProjectError(f"the saved set has no track with Id {live_track_id}")
     presets = []
     for n, device in enumerate(track.findall("DeviceChain/DeviceChain/Devices/*")):
+        if device.tag in PLUGIN_TAGS or any(inner.tag in PLUGIN_TAGS for inner in device.iter()):
+            presets.append({"name": device.tag, "data": None})             # see the module docstring: it freezes Live
+            continue
         data = set_presets.preset_bytes(device, dict(root.attrib))
         same = hashlib.sha256(gzip.decompress(data)).hexdigest()[:10]       # of the XML: the gzip wrapper holds the time of day
         presets.append({"name": f"rec {n:02d} {device.tag} {same}", "data": data})
@@ -163,13 +173,16 @@ def deliver(live, project: Project, parts: Iterable[str], request: str, als: Opt
             presets = sound_presets(als, source[1:])
             folder = user_library / "Presets" / "Audio Effects" / FOLDER
             folder.mkdir(parents=True, exist_ok=True)
+            entry["skipped"] = [p["name"] for p in presets if p["data"] is None]
+            presets = [p for p in presets if p["data"] is not None]
             for preset in presets:
                 (folder / (preset["name"] + ".adv")).write_bytes(preset["data"])
-            _listed(send, [p["name"] for p in presets], wait_s)
+            if presets:
+                _listed(send, [p["name"] for p in presets], wait_s)
             for preset in presets:
                 loaded = send("load_preset", track_index=places[which], path=BROWSER_PATH, name=preset["name"])
                 entry["devices"] = loaded["devices"]
-            entry["sound"] = "from the set"
+            entry["sound"] = "from the set, without its plugins" if entry["skipped"] else "from the set"
         elif source:
             entry["sound"] = ("not delivered: no saved set was given" if als is None
                               else "not delivered: the part's sound is not a track of the saved set")

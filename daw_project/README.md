@@ -113,7 +113,12 @@ reports any difference under `side_effects` and `outside_changed`.
 recs.deliver(live, project, ["t_part1", "t_part2"], request="bass for bars 17-25", als="/path/to/set.als")
 ```
 
-Tested against a stand-in for Live only; not yet run against Live itself.
+Run on a scratch set in Live 12.4.17: two parts arrived inside the group in 2.0 s, muted, not
+armed, with clips, notes and fader levels, and the check found no side effects (a stopped
+set's playhead moves to a new clip; the Remote Script puts it back). Loading a third-party
+plugin's device as a preset file froze Live twice, so plugin devices are left out and named
+under `skipped`; a route for plugins with their state is still to be found. Live's own devices
+of a borrowed chain have not been run through `deliver` in Live yet.
 
 ## A project directory
 

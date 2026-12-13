@@ -317,8 +317,7 @@ def insert_device(ctx, params):
 
 def _library_item(browser, path, name):
     """A file of the User Library by its folder path ("Presets/Audio Effects/Recs sounds") and
-    name, walking only that path. (Searching the whole browser for a uri took minutes and
-    gigabytes on a large library: measured 2026-12-12.)"""
+    name, walking only that path, not the whole browser."""
     node = browser.user_library
     for part in [p for p in path.split("/") if p and p != "user_library"] + [name]:
         found = None

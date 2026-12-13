@@ -106,14 +106,16 @@ def test_parts_arrive_muted_inside_recs_best_on_top_and_the_producer_is_told(tmp
     first, second = live.tracks[3], live.tracks[4]
     assert first["mute"] and second["mute"] and first["group"] == second["group"] == 2
     assert first["mixer"]["volume"] == pytest.approx(0.85 - 9 / 40) and len(first["clips"][0]["notes"]) == 4 and len(second["clips"][0]["notes"]) == 5
-    assert first["clips"][0]["start"] == 64.0 and first["devices"] == ["PluginDevice", "Eq8"]          # the borrowed track's chain, in order
+    assert first["clips"][0]["start"] == 64.0 and first["devices"] == ["Eq8"]                          # Live's own devices of the borrowed chain
     assert out["grouped"] and out["group"] == "Recs (2 new)" and out["side_effects"] == [] and out["outside_changed"] is False
-    assert [d["index"] for d in out["delivered"]] == [3, 4] and out["delivered"][0]["sound"] == "from the set"
+    assert [d["index"] for d in out["delivered"]] == [3, 4] and out["delivered"][0]["sound"] == "from the set, without its plugins"
+    assert out["delivered"][0]["skipped"] == ["PluginDevice"]                                          # a plugin preset froze Live: not sent
     assert live.messages == ["Recs: 2 new options for “bass for bars 17-25”"]
     assert live.sent.count("batch") == 1                                                               # tracks, clips and notes in one step
-    preset = next((live.library / "Presets" / "Audio Effects" / "Recs sounds").glob("rec 00 PluginDevice*.adv"))
-    text = gzip.decompress(preset.read_bytes()).decode()
-    assert "<PluginDevice>" in text and 'Manual Value="true"' in text and "MidiTrack" not in text       # no Id, switched on, the device alone
+    folder = live.library / "Presets" / "Audio Effects" / "Recs sounds"
+    assert [f.name.split(" ")[2] for f in folder.glob("*.adv")] == ["Eq8"]
+    text = gzip.decompress(next(folder.glob("rec 01 Eq8*.adv")).read_bytes()).decode()
+    assert "<Eq8>" in text and 'Manual Value="true"' in text and "MidiTrack" not in text               # no Id, switched on, the device alone
 
 
 def test_without_a_recs_group_parts_go_to_the_end_and_the_result_says_so(tmp_path):

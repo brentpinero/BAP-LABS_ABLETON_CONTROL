@@ -81,7 +81,7 @@ def FRAME():
     return ET.fromstring('<Ableton MajorVersion="5" Creator="Ableton Live 12.4"><GroupDevicePreset><OverwriteProtectionNumber Value="3076"/>'
                          '<Device><InstrumentGroupDevice><UserName Value="Factory"/><Branches/></InstrumentGroupDevice></Device><PresetRef/>'
                          '<BranchPresets><InstrumentBranchPreset Id="0"><Name Value=""/><DevicePresets><AbletonDevicePreset Id="0"/></DevicePresets>'
-                         '<MixerPreset/></InstrumentBranchPreset></BranchPresets><ReturnBranchPresets/></GroupDevicePreset></Ableton>')
+                         '<MixerPreset><AbletonDevicePreset Id="0"><PresetRef><AbletonDefaultPresetRef Id="0"/></PresetRef></AbletonDevicePreset></MixerPreset></InstrumentBranchPreset></BranchPresets><ReturnBranchPresets/></GroupDevicePreset></Ableton>')
 
 
 def project_with_parts():
@@ -102,7 +102,13 @@ def saved_set(path):
            '<PluginDevice Id="3"><On><Manual Value="true"/></On><PluginDesc><Vst3PluginInfo><Preset><Vst3Preset Id="69">'
            '<IsOn Value="true"/><ProcessorState>ABCD</ProcessorState></Vst3Preset></Preset></Vst3PluginInfo></PluginDesc></PluginDevice>'
            '<Eq8 Id="4"><On><Manual Value="true"/></On><LastPresetRef><Value><AbletonDefaultPresetRef Id="0"/></Value></LastPresetRef></Eq8>'
-           '<Saturator Id="5"><On><Manual Value="false"/></On></Saturator><AudioEffectGroupDevice Id="6"><On><Manual Value="true"/></On></AudioEffectGroupDevice>'
+           '<Saturator Id="5"><On><Manual Value="false"/></On></Saturator>'
+           '<AudioEffectGroupDevice Id="6"><On><Manual Value="true"/></On><Branches><AudioEffectBranch Id="0"><Name><EffectiveName Value="wet"/><UserName Value="wet"/></Name><IsSoloed Value="false"/>'
+           '<DeviceChain><AudioToAudioDeviceChain><Devices><MxDeviceAudioEffect Id="9"><On><Manual Value="true"/></On></MxDeviceAudioEffect>'
+           '<Reverb Id="10"><On><Manual Value="false"/></On></Reverb></Devices></AudioToAudioDeviceChain></DeviceChain>'
+           '<BranchSelectorRange><Min Value="0"/></BranchSelectorRange><SessionViewBranchWidth Value="55"/><Color Value="24"/><AutoColored Value="true"/>'
+           '<AutoColorScheme Value="0"/><SourceContext><Value><BranchSourceContext Id="0"/></Value></SourceContext><MixerDevice><Volume><Manual Value="0.5"/></Volume></MixerDevice></AudioEffectBranch></Branches>'
+           '</AudioEffectGroupDevice><DrumGroupDevice Id="7"><On><Manual Value="true"/></On><Branches/></DrumGroupDevice>'
            '</Devices></DeviceChain></DeviceChain></MidiTrack></Tracks></LiveSet></Ableton>')
     path.write_bytes(gzip.compress(xml.encode()))
     return path
@@ -121,15 +127,24 @@ def test_parts_arrive_muted_inside_recs_best_on_top_and_the_producer_is_told(tmp
     assert first["clips"][0]["start"] == 64.0 and first["devices"] == ["Rec sound"]                    # the borrowed chain, as one rack
     assert out["grouped"] and out["group"] == "Recs (2 new)" and out["side_effects"] == [] and out["outside_changed"] is False
     assert [d["index"] for d in out["delivered"]] == [3, 4] and out["delivered"][0]["sound"] == "from the set, in a rack, with parts left out"
-    assert out["delivered"][0]["holds"] == ["PluginDevice", "Eq8"]
-    assert out["delivered"][0]["skipped"] == ["Saturator (off)", "AudioEffectGroupDevice (not built yet)"]
+    assert out["delivered"][0]["holds"] == ["PluginDevice", "Eq8", "MxDeviceAudioEffect", "AudioEffectGroupDevice"]
+    assert out["delivered"][0]["skipped"] == ["Saturator (off)", "Reverb (off)", "DrumGroupDevice (a kind of rack not built yet)"]
     assert live.messages == ["Recs: 2 new options for “bass for bars 17-25”"]
     assert live.sent.count("batch") == 1                                                               # tracks, clips and notes in one step
     files = list((live.library / "Presets" / "Audio Effects" / "Recs sounds").glob("*.adg"))
     assert len(files) == 1                                                                             # both parts borrow one sound: one file
     rack = ET.fromstring(gzip.decompress(files[0].read_bytes())).find("GroupDevicePreset")
     inner = rack.find("BranchPresets/InstrumentBranchPreset/DevicePresets")
-    assert [(p.tag, p.get("Id")) for p in inner] == [("Vst3Preset", "0"), ("AbletonDevicePreset", "1")]   # a plugin is its preset node
+    assert [(p.tag, p.get("Id")) for p in inner] == [("Vst3Preset", "0"), ("AbletonDevicePreset", "1"), ("GroupDevicePreset", "2")]
+    nested = inner[2]                                                                                  # a rack in the chain, branch by branch
+    assert [c.tag for c in nested] == ["OverwriteProtectionNumber", "Device", "PresetRef", "BranchPresets", "ReturnBranchPresets"]
+    assert len(nested.find("Device/AudioEffectGroupDevice/Branches")) == 0 and nested.find("Device/AudioEffectGroupDevice").get("Id") == "0"
+    branch = nested.find("BranchPresets/AudioEffectBranchPreset")
+    assert [c.tag for c in branch] == ["Name", "IsSoloed", "DevicePresets", "MixerPreset", "BranchSelectorRange", "SessionViewBranchWidth",
+                                       "DocumentColorIndex", "AutoColored", "AutoColorScheme", "SourceContext"]
+    assert branch.find("Name").get("Value") == "wet" and len(branch.find("Name")) == 0 and len(branch.find("SourceContext")) == 0 and branch.find("DocumentColorIndex").get("Value") == "24"
+    assert [p.find("Device")[0].tag for p in branch.find("DevicePresets")] == ["MxDeviceAudioEffect"]   # a Max for Live device, wrapped like Live's own
+    assert branch.find("MixerPreset/AbletonDevicePreset/Device/AudioBranchMixerDevice/Volume/Manual").get("Value") == "0.5"
     assert inner[0].find("ProcessorState").text == "ABCD"                                              # with its state
     assert [c.tag for c in inner[1]] == ["OverwriteProtectionNumber", "Device", "PresetRef"] and inner[1].find("Device/Eq8").attrib == {"Id": "0"}
     assert inner[1].find("PresetRef/AbletonDefaultPresetRef").get("Id") == "0" and rack.find("Device/InstrumentGroupDevice/UserName").get("Value") == "Rec sound"

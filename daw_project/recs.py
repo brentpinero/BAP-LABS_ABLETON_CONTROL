@@ -26,15 +26,17 @@ end of the set, ungrouped, and the result says so.
 harness/AbletonMCP_Extended/mirror_commands.py.
 
 State on 2026-12-12, Live 12.4.17, a scratch set: a part arrived inside the Recs group with
-its clip, notes, fader and a rack holding Serum 2 (as its Vst3Preset), EQ Eight, two
-Saturators and Roar from a saved set's track, in 8.9 s (most of it Live's browser noticing
-the new file; the load itself takes 0.5 s). The 10 settings of those Live devices that could
+its clip, notes, fader and a rack holding a saved set's whole track chain (Serum 2 as its
+Vst3Preset, EQ Eight, two Saturators, Roar, and an effect rack with two Max for Live
+devices) in 7.0 s (most of it Live's browser noticing the new file; the load itself takes
+0.5 s), with no side effects, the playhead of a stopped set included. The 10 settings of those Live devices that could
 be matched by name to the saved set are equal; the plugin's state has not been checked by
-ear or by audio. What Live taught on the way: a plugin's device written as a device preset
+ear or by audio. Racks inside the chain and Max for Live devices go in too (a Max for Live
+device uses the same wrapper as one of Live's own). What Live taught on the way: a plugin's device written as a device preset
 (.adv) freezes Live (it has no such preset for plugins); inside a rack a Live device keeps
-an Id attribute, alone in a preset file it must have none; a rack Live cannot read is
-refused without a word. Left out of the rack and named under "skipped": devices that are
-off, racks inside the chain, Max for Live devices and Audio Unit plugins.
+an Id attribute, alone in a preset file it must have none; a branch's name is one Value in
+a preset (a set keeps it in parts); a rack Live cannot read is refused without a word. Left out of the rack and named under "skipped": devices that are
+off, drum and MIDI effect racks, racks with return chains, and Audio Unit plugins.
 """
 from __future__ import annotations
 
@@ -59,6 +61,7 @@ from project import Project, ProjectError  # noqa: E402
 GROUP = "Recs"
 FOLDER = "Recs sounds"                     # in the User Library, under Presets/Audio Effects
 BROWSER_PATH = "user_library/Presets/Audio Effects/" + FOLDER
+BRANCH_PRESETS = {"AudioEffectGroupDevice": "AudioEffectBranchPreset", "InstrumentGroupDevice": "InstrumentBranchPreset"}
 CORE_RACKS = Path("/Applications/Ableton Live 12 Suite.app/Contents/App-Resources/Core Library/Racks/Instrument Racks")
 COLOR = 13                                 # Live's colour index for the group while it holds something new
 # what a delivery must leave exactly as it found it (get_user_state); track numbers are compared by name
@@ -125,33 +128,11 @@ def rack_preset(als: str | Path, live_track_id: str, frame: Optional[ET.Element]
     frame = frame if frame is not None else rack_frame()
     group = frame.find("GroupDevicePreset")
     number = group.find("OverwriteProtectionNumber").get("Value")
-    presets, holds, skipped = [], [], []
-    for device in track.findall("DeviceChain/DeviceChain/Devices/*"):
-        on = device.find("On/Manual")
-        if on is not None and on.get("Value") == "false":
-            skipped.append(f"{device.tag} (off)")
-        elif device.tag == "PluginDevice" and device.find("PluginDesc/*/Preset/*") is not None:
-            presets.append(copy.deepcopy(device.find("PluginDesc/*/Preset/*")))   # Vst3Preset or VstPreset: state, class id, parameters
-            holds.append(device.tag)
-        elif device.tag.endswith("GroupDevice") or device.tag.startswith("MxDevice") or device.tag in ("PluginDevice", "AuPluginDevice"):
-            skipped.append(f"{device.tag} (not built yet)")
-        else:                                               # one of Live's own devices
-            prepared = ET.fromstring(gzip.decompress(set_presets.preset_bytes(device, {})))[0]
-            prepared.set("Id", "0")                         # inside a rack a device keeps an Id (alone in a preset file it must have none)
-            wrapper = ET.Element("AbletonDevicePreset")
-            ET.SubElement(wrapper, "OverwriteProtectionNumber", Value=number)
-            ET.SubElement(wrapper, "Device").append(prepared)
-            ref = ET.SubElement(wrapper, "PresetRef")
-            for last in device.findall("LastPresetRef/Value/*"):          # the preset it was made from, as the set has it
-                ref.append(copy.deepcopy(last))
-                ref[-1].set("Id", "0")
-            presets.append(wrapper)
-            holds.append(device.tag)
+    holds, skipped = [], []
+    mixer_ref = group.find("BranchPresets")[0].find("MixerPreset/AbletonDevicePreset/PresetRef")
+    presets = _device_presets(track.findall("DeviceChain/DeviceChain/Devices/*"), number, mixer_ref, holds, skipped)
     if not presets:
         return {"name": None, "data": None, "holds": [], "skipped": skipped}
-    for n, preset in enumerate(presets):
-        preset.attrib.clear()
-        preset.set("Id", str(n))
     slot = group.find("BranchPresets")[0].find("DevicePresets")
     for old in list(slot):
         slot.remove(old)
@@ -185,6 +166,88 @@ def _others(snapshot: dict, skip: set) -> list:
     numbers tracks that were never named ("21-MIDI"), and the number moves when tracks are added."""
     return [(re.sub(r"^\d+-(?=(MIDI|Audio)$)", "", t["name"]), t["kind"], t["mute"], t["solo"], t["mixer"].get("volume"), t["mixer"].get("pan"),
              [d["name"] for d in t["devices"]]) for t in snapshot["tracks"] if t["index"] not in skip]
+
+
+def _wrapped(device: ET.Element, number: str) -> ET.Element:
+    """One of Live's own devices or a Max for Live device, in the wrapper a rack preset holds it in."""
+    prepared = ET.fromstring(gzip.decompress(set_presets.preset_bytes(device, {})))[0]
+    prepared.set("Id", "0")                                 # inside a rack a device keeps an Id (alone in a preset file it must have none)
+    wrapper = ET.Element("AbletonDevicePreset")
+    ET.SubElement(wrapper, "OverwriteProtectionNumber", Value=number)
+    ET.SubElement(wrapper, "Device").append(prepared)
+    ref = ET.SubElement(wrapper, "PresetRef")
+    for last in device.findall("LastPresetRef/Value/*"):    # the preset it was made from, as the set has it
+        ref.append(copy.deepcopy(last))
+        ref[-1].set("Id", "0")
+    return wrapper
+
+
+def _group(rack: ET.Element, number: str, mixer_ref: Optional[ET.Element], holds: list, skipped: list) -> Optional[ET.Element]:
+    """A rack of the set as the preset a rack preset holds it in: the rack device with its
+    branches emptied, and each branch as a branch preset (its devices as presets, its mixer as
+    a device preset). None, with the reason under `skipped`, for a rack that cannot go."""
+    branches = list(rack.find("Branches")) if rack.find("Branches") is not None else []
+    returns = rack.find("ReturnBranches")
+    if (rack.tag not in BRANCH_PRESETS or not branches or (returns is not None and len(returns))
+            or any(b.find("MixerDevice") is None or b.find("DeviceChain") is None for b in branches)):
+        skipped.append(f"{rack.tag} (a kind of rack not built yet)")
+        return None
+    wrapper = _wrapped(rack, number)
+    wrapper.tag = "GroupDevicePreset"
+    shell = wrapper.find("Device")[0]
+    for branch in list(shell.find("Branches")):
+        shell.find("Branches").remove(branch)
+    out = ET.SubElement(wrapper, "BranchPresets")
+    for n, branch in enumerate(branches):
+        made = ET.SubElement(out, BRANCH_PRESETS[rack.tag], Id=str(n))
+        named = branch.find("Name/UserName")                # a set keeps a branch's name in parts, a preset as one value
+        ET.SubElement(made, "Name", Value=named.get("Value", "") if named is not None else "")
+        made.append(copy.deepcopy(branch.find("IsSoloed")))
+        inner = ET.SubElement(made, "DevicePresets")
+        inner.extend(_device_presets(list(branch.find("DeviceChain")[0].find("Devices")), number, mixer_ref, holds, skipped))
+        mixer = ET.SubElement(ET.SubElement(made, "MixerPreset"), "AbletonDevicePreset", Id="0")
+        ET.SubElement(mixer, "OverwriteProtectionNumber", Value=number)
+        strip = ET.SubElement(ET.SubElement(mixer, "Device"), "AudioBranchMixerDevice", Id="0")
+        strip.extend(copy.deepcopy(child) for child in branch.find("MixerDevice"))
+        mixer.append(copy.deepcopy(mixer_ref) if mixer_ref is not None else ET.Element("PresetRef"))
+        for name in ("BranchSelectorRange", "SessionViewBranchWidth"):
+            made.append(copy.deepcopy(branch.find(name)))
+        ET.SubElement(made, "DocumentColorIndex", Value=branch.find("Color").get("Value") if branch.find("Color") is not None else "0")
+        for name in ("AutoColored", "AutoColorScheme"):
+            made.append(copy.deepcopy(branch.find(name)))
+        ET.SubElement(made, "SourceContext")
+        if branch.find("ZoneSettings") is not None:         # an instrument rack's key and velocity zones
+            made.append(copy.deepcopy(branch.find("ZoneSettings")))
+    ET.SubElement(wrapper, "ReturnBranchPresets")
+    return wrapper
+
+
+def _device_presets(devices: list, number: str, mixer_ref: Optional[ET.Element], holds: list, skipped: list) -> list:
+    """A chain of the set's devices as the presets a rack preset holds, numbered in order.
+    Adds what went in to `holds` and what was left out (and why) to `skipped`."""
+    presets = []
+    for device in devices:
+        on = device.find("On/Manual")
+        if on is not None and on.get("Value") == "false":
+            skipped.append(f"{device.tag} (off)")
+            continue
+        if device.tag == "PluginDevice" and device.find("PluginDesc/*/Preset/*") is not None:
+            made = copy.deepcopy(device.find("PluginDesc/*/Preset/*"))     # Vst3Preset or VstPreset: state, class id, parameters
+        elif device.tag in ("PluginDevice", "AuPluginDevice"):
+            skipped.append(f"{device.tag} (an Audio Unit, or a plugin with no state in the set)")
+            continue
+        elif device.tag.endswith("GroupDevice"):
+            made = _group(device, number, mixer_ref, holds, skipped)
+            if made is None:
+                continue
+        else:
+            made = _wrapped(device, number)
+        holds.append(device.tag)
+        presets.append(made)
+    for n, preset in enumerate(presets):
+        preset.attrib.clear()
+        preset.set("Id", str(n))
+    return presets
 
 
 def deliver(live, project: Project, parts: Iterable[str], request: str, als: Optional[str | Path] = None,

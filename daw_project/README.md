@@ -116,14 +116,16 @@ recs.deliver(live, project, ["t_part1", "t_part2"], request="bass for bars 17-25
 Run on a scratch set in Live 12.4.17: two parts arrived inside the group in 2.0 s, muted, not
 armed, with clips, notes and fader levels, and the check found no side effects (a stopped
 set's playhead moves to a new clip; the Remote Script puts it back). A part with a borrowed
-sound arrived in 8.9 s with one Instrument Rack holding Serum 2, EQ Eight, two Saturators and
-Roar from the saved set's track; the load itself takes 0.5 s and the rest is Live's browser
+sound arrived in 7.0 s, with no side effects, with one Instrument Rack holding the saved set's
+whole track chain (Serum 2, EQ Eight, two Saturators, Roar, and an effect rack with two Max
+for Live devices); the load itself takes 0.5 s and the rest is Live's browser
 noticing the new file. A plugin goes into the rack as the preset node its device carries in
 the saved set, which is how Live itself keeps a plugin with its state (Ableton's advice is
 to group the plug-in into a Rack and save the Rack; a plugin written as a device preset froze
 Live). The 10 Live-device settings that could be matched by name equal the saved set's; the
-plugin's state has not been checked by audio. Racks inside a chain, Max for Live devices,
-Audio Units and devices that are off are left out and named under `skipped`.
+plugin's state has not been checked by audio, and neither have macro mappings inside a nested
+rack. Drum and MIDI effect racks, racks with return chains, Audio Units and devices that are
+off are left out and named under `skipped`.
 
 ## A project directory
 

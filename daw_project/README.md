@@ -128,6 +128,12 @@ in the engine differ by 0.04 LU with every band within 0.1 dB, so a plugin's sta
 whole. A rack whose macro knob holds its six devices off arrived with all six off. Drum and MIDI effect racks, racks with return chains, Audio Units and devices that are
 off are left out and named under `skipped`.
 
+The third notification is a Max for Live device, "BAP Labs Recs Light" (built by
+`harness/build_recs_light.py` into the User Library). Dragged once onto the Recs group, it
+watches the name of the track it sits on and shows the number in "Recs (3 new)" with a light;
+nothing is sent to it. In Live 12.4.17 its count read 3, 0, 12 and 1 as the group was renamed.
+How it looks has not been checked by eye.
+
 ### Runs as training data
 
 `song.recommend(tracks, request)` is the delivery above from inside a script, and

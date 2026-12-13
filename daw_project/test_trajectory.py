@@ -54,6 +54,24 @@ def test_an_edit_inside_recs_is_undecided_and_a_renamed_part_is_found_by_its_not
     assert found["parts"][1]["changes"] == [{"what": "renamed", "to": "my bass"}]
 
 
+def test_parts_alike_in_notes_or_name_are_not_mistaken_for_each_other():
+    sent = delivery()
+    sent["parts"][1]["clips"] = sent["parts"][0]["clips"]                     # two parts, the same notes, different sounds
+    only_second = in_live(sent["parts"][1], 1)
+    found = trajectory.outcomes(sent, {"tracks": [RECS, only_second]})        # the first was deleted: not "renamed" to the second
+    assert [p["outcome"] for p in found["parts"]] == ["deleted", "untouched"]
+    sent = delivery()
+    sent["parts"][0]["index"] = 2                                             # an earlier delivery left the same name at 1
+    older, newer = in_live(sent["parts"][0], 1), in_live(sent["parts"][0], 2, mute=False)
+    found = trajectory.outcomes(sent, {"tracks": [RECS, older, newer, in_live(sent["parts"][1], 3)]})
+    assert found["parts"][0]["changes"] == [{"what": "unmuted"}]
+    sent = dict(delivery(), grouped=False)                                    # delivered with no Recs group: nothing was "moved out"
+    loose = [in_live(p, n, group=-1) for n, p in enumerate(sent["parts"])]
+    assert [p["outcome"] for p in trajectory.outcomes(sent, {"tracks": loose})["parts"]] == ["untouched", "untouched"]
+    stranger = in_live(delivery()["parts"][0], 5, name="mine", group=-1)      # the producer's own track with the same notes
+    assert trajectory.outcomes(delivery(), {"tracks": [RECS, stranger]})["parts"][0]["outcome"] == "deleted"
+
+
 def test_a_script_run_is_written_down_with_its_code_result_and_engine_calls(tmp_path):
     Project.new().save(tmp_path)
     record = trajectory.Recorder(tmp_path)

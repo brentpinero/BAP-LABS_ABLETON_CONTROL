@@ -183,7 +183,11 @@ def test_what_cannot_be_delivered_is_refused_or_named(tmp_path):
     with pytest.raises(ProjectError):
         recs.rack_preset(saved_set(tmp_path / "set.als"), "99", FRAME())
     with pytest.raises(ProjectError):
-        recs._frame_cache.clear() or recs.rack_frame(tmp_path)                 # no Core Library rack to build from
+        recs.rack_frame(tmp_path)                                              # no Core Library rack to build from
+    with pytest.raises(ProjectError):
+        recs.deliver(Live([]), project_with_parts(), ["part0"] * 2, "x")       # the same track twice
+    with pytest.raises(ProjectError):
+        recs.deliver(Live([]), project_with_parts(), [f"p{n}" for n in range(recs.MAX_PARTS + 1)], "x")
     p = project_with_parts()
     with p.transaction("test", "own sound"):
         p.set("part0", sound_from="somewhere else")
@@ -192,3 +196,18 @@ def test_what_cannot_be_delivered_is_refused_or_named(tmp_path):
     out = recs.deliver(live, p, ["part0"], "bass", als=saved_set(tmp_path / "set2.als"), user_library=live.library, frame=FRAME())
     assert out["delivered"][0]["sound"].startswith("not delivered")
     assert recs.inside({"tracks": [{"index": 0, "group": -1}, {"index": 1, "group": 0}, {"index": 2, "group": 1}, {"index": 3, "group": -1}]}, 0) == [1, 2]
+
+
+def test_a_sound_that_cannot_be_built_is_said_and_the_part_still_arrives(tmp_path):
+    live = Live([{"kind": "regular", "name": "Drums", "group": -1}, {"kind": "group", "name": "Recs", "group": -1}, {"kind": "regular", "name": "x", "group": 1}])
+    live.library = tmp_path / "library"
+    broken = tmp_path / "cut.als"
+    broken.write_bytes(saved_set(tmp_path / "whole.als").read_bytes()[:40])               # a set file cut off mid-way
+    out = recs.deliver(live, project_with_parts(), ["part0"], "bass", als=broken, user_library=live.library, frame=FRAME())
+    assert out["delivered"][0]["sound"].startswith("not delivered:") and out["delivered"][0]["notes"] == 4 and out["grouped"]
+    good = saved_set(tmp_path / "set.als")
+    for n in range(recs.KEPT + 3):                                                        # old racks of ours are cleared out
+        recs._put(tmp_path / "racks", {"name": f"rec {n:012x}", "data": b"x"})
+    (tmp_path / "racks" / "mine.adg").write_bytes(b"y")                                   # the producer's own file is left alone
+    names = sorted(f.name for f in (tmp_path / "racks").iterdir())
+    assert len(names) == recs.KEPT + 1 and "mine.adg" in names and not any(n.endswith(".part") for n in names) and good.exists()

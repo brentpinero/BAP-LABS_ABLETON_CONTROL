@@ -220,12 +220,17 @@ class LocalHost:
         """Into the Recs group of the set open in Live, and into the trajectory."""
         if self.dry_run:
             raise ProjectError("a dry run sends nothing to Live")
+        if not isinstance(tracks, list) or not all(isinstance(t, str) for t in tracks) or not 1 <= len(tracks) <= recs.MAX_PARTS:
+            raise ProjectError(f"recommend takes 1 to {recs.MAX_PARTS} track ids")
         project = Project.loads(document)
         with self._connected() as client:
             saved = client.send("get_set_snapshot", {"params": "none", "clips": False, "count": 0}).get("file_path") or ""
             result = recs.deliver(client, project, tracks, str(request), als=saved if saved and Path(saved).exists() else None)
-        parts = [dict(recs.part(project, track, entry["name"]), track=track) for track, entry in zip(tracks, result["delivered"])]
-        self.record.write("delivery", request=str(request), parts=parts, result=result)
+        parts = [dict(recs.part(project, track, entry["name"]), track=track, index=entry["index"]) for track, entry in zip(tracks, result["delivered"])]
+        try:                                               # the parts are in Live: a log that cannot be written must not ask for them again
+            self.record.write("delivery", request=str(request)[:500], grouped=result["grouped"], parts=parts, result=result)
+        except OSError:
+            result["logged"] = False
         return result
 
     def recs_outcomes(self) -> dict:
@@ -377,7 +382,8 @@ def _execute(directory, code, author, label, dry_run, timeout, sandbox, transpor
                 if message["op"] not in HOST_OPS:
                     raise ProjectError(f"no engine operation {message['op']!r}")
                 reply = {"value": getattr(host, message["op"])(*message["args"])}
-            except (ProjectError, OSError, ValueError, LookupError, TypeError, RuntimeError, ArithmeticError, AttributeError) as e:
+            except (ProjectError, OSError, ValueError, LookupError, TypeError, RuntimeError, ArithmeticError, AttributeError,
+                    EOFError, SyntaxError) as e:           # the last two: a cut-off or malformed set file
                 reply = {"raise": f"{type(e).__name__}: {e}"}        # raised inside the script
             ops.append({"op": message["op"], "args": trajectory.brief(message.get("args", [])), **trajectory.brief(reply)})
             child.stdin.write(json.dumps(reply) + "\n")

@@ -42,6 +42,7 @@ from __future__ import annotations
 
 import copy
 import gzip
+import os
 import hashlib
 import re
 import sys
@@ -58,6 +59,8 @@ import handoff  # noqa: E402
 import set_presets  # noqa: E402
 from project import Project, ProjectError  # noqa: E402
 
+MAX_PARTS = 8                              # in one delivery
+KEPT = 24                                  # rack presets of ours left in the User Library
 GROUP = "Recs"
 FOLDER = "Recs sounds"                     # in the User Library, under Presets/Audio Effects
 BROWSER_PATH = "user_library/Presets/Audio Effects/" + FOLDER
@@ -96,12 +99,12 @@ def part(project: Project, track: str, name: str) -> dict:
                       for item in sorted(entry["clips"], key=lambda i: i["clip"]["start"])]}
 
 
-_frame_cache: list = []
+_frame_cache: dict = {}                    # per library folder
 
 
 def rack_frame(library: Path = CORE_RACKS) -> ET.Element:
     """A one-branch Instrument Rack preset of Live's own, parsed: the rack a part's sound is put in."""
-    if not _frame_cache:
+    if library not in _frame_cache:
         for file in sorted(library.rglob("*.adg")):
             try:
                 root = ET.parse(gzip.open(file)).getroot()
@@ -110,11 +113,11 @@ def rack_frame(library: Path = CORE_RACKS) -> ET.Element:
             preset = root.find("GroupDevicePreset")
             if (preset is not None and preset.find("Device/InstrumentGroupDevice") is not None
                     and len(preset.findall("BranchPresets/*")) == 1 and len(preset.findall("ReturnBranchPresets/*")) == 0):
-                _frame_cache.append(root)
+                _frame_cache[library] = root
                 break
         else:
             raise ProjectError(f"no one-branch Instrument Rack preset under {library} to build a sound from")
-    return copy.deepcopy(_frame_cache[0])
+    return copy.deepcopy(_frame_cache[library])
 
 
 def rack_preset(als: str | Path, live_track_id: str, frame: Optional[ET.Element] = None) -> dict:
@@ -125,7 +128,7 @@ def rack_preset(als: str | Path, live_track_id: str, frame: Optional[ET.Element]
     track = next((t for t in root.find("LiveSet/Tracks") if t.get("Id") == live_track_id), None)
     if track is None:
         raise ProjectError(f"the saved set has no track with Id {live_track_id}")
-    frame = frame if frame is not None else rack_frame()
+    frame = copy.deepcopy(frame) if frame is not None else rack_frame()
     group = frame.find("GroupDevicePreset")
     number = group.find("OverwriteProtectionNumber").get("Value")
     holds, skipped = [], []
@@ -168,6 +171,19 @@ def _others(snapshot: dict, skip: set) -> list:
              [d["name"] for d in t["devices"]]) for t in snapshot["tracks"] if t["index"] not in skip]
 
 
+def _put(folder: Path, rack: dict) -> None:
+    """Writes a rack preset where Live's browser finds it: whole or not at all (Live refuses a
+    half-written rack without a word), and the oldest of ours beyond KEPT are removed (a rack
+    Live has loaded lives in the set, not in the file)."""
+    folder.mkdir(parents=True, exist_ok=True)
+    partial = folder / (rack["name"] + ".part")
+    partial.write_bytes(rack["data"])
+    os.replace(partial, folder / (rack["name"] + ".adg"))
+    ours = sorted((f for f in folder.glob("rec *.adg") if re.fullmatch(r"rec [0-9a-f]{12}\.adg", f.name)), key=lambda f: f.stat().st_mtime)
+    for old in ours[:-KEPT]:
+        old.unlink(missing_ok=True)
+
+
 def _wrapped(device: ET.Element, number: str) -> ET.Element:
     """One of Live's own devices or a Max for Live device, in the wrapper a rack preset holds it in."""
     prepared = ET.fromstring(gzip.decompress(set_presets.preset_bytes(device, {})))[0]
@@ -188,8 +204,9 @@ def _group(rack: ET.Element, number: str, mixer_ref: Optional[ET.Element], holds
     a device preset). None, with the reason under `skipped`, for a rack that cannot go."""
     branches = list(rack.find("Branches")) if rack.find("Branches") is not None else []
     returns = rack.find("ReturnBranches")
+    needed = ("MixerDevice", "DeviceChain/*/Devices", "IsSoloed", "BranchSelectorRange", "SessionViewBranchWidth", "AutoColored", "AutoColorScheme")
     if (rack.tag not in BRANCH_PRESETS or not branches or (returns is not None and len(returns))
-            or any(b.find("MixerDevice") is None or b.find("DeviceChain") is None for b in branches)):
+            or any(b.find(name) is None for b in branches for name in needed)):
         skipped.append(f"{rack.tag} (a kind of rack not built yet)")
         return None
     wrapper = _wrapped(rack, number)
@@ -204,7 +221,7 @@ def _group(rack: ET.Element, number: str, mixer_ref: Optional[ET.Element], holds
         ET.SubElement(made, "Name", Value=named.get("Value", "") if named is not None else "")
         made.append(copy.deepcopy(branch.find("IsSoloed")))
         inner = ET.SubElement(made, "DevicePresets")
-        inner.extend(_device_presets(list(branch.find("DeviceChain")[0].find("Devices")), number, mixer_ref, holds, skipped))
+        inner.extend(_device_presets(list(branch.find("DeviceChain/*/Devices")), number, mixer_ref, holds, skipped))
         mixer = ET.SubElement(ET.SubElement(made, "MixerPreset"), "AbletonDevicePreset", Id="0")
         ET.SubElement(mixer, "OverwriteProtectionNumber", Value=number)
         strip = ET.SubElement(ET.SubElement(mixer, "Device"), "AudioBranchMixerDevice", Id="0")
@@ -265,6 +282,9 @@ def deliver(live, project: Project, parts: Iterable[str], request: str, als: Opt
         commands += 1
         return live.send(command, params)
 
+    parts = list(parts)
+    if not 1 <= len(parts) <= MAX_PARTS or len(set(parts)) != len(parts):
+        raise ProjectError(f"a delivery is 1 to {MAX_PARTS} different tracks")
     before = send("get_user_state")
     snapshot = send("get_set_snapshot", params="none", clips=False)
     count = len(snapshot["tracks"])
@@ -293,17 +313,18 @@ def deliver(live, project: Project, parts: Iterable[str], request: str, als: Opt
         source = project.get(track).get("sound_from", "")
         entry = {"name": spec["name"], "index": places[which], "notes": sum(len(c["notes"]) for c in spec["clips"]), "devices": [], "sound": "none"}
         if als is not None and re.fullmatch(r"t\d+", source):
-            rack = rack_preset(als, source[1:], frame)
-            entry["skipped"] = rack["skipped"]
-            if rack["data"] is not None:
-                folder = user_library / "Presets" / "Audio Effects" / FOLDER
-                folder.mkdir(parents=True, exist_ok=True)
-                (folder / (rack["name"] + ".adg")).write_bytes(rack["data"])
-                _listed(send, [rack["name"]], wait_s)
-                entry["devices"] = send("load_preset", track_index=places[which], path=BROWSER_PATH, name=rack["name"])["devices"]
-                entry["holds"] = rack["holds"]
-            entry["sound"] = ("not delivered: nothing in the chain could go in a rack" if rack["data"] is None
-                              else "from the set, in a rack" + (", with parts left out" if rack["skipped"] else ""))
+            try:                                            # the track is already in Live: a sound that fails is said, not raised
+                rack = rack_preset(als, source[1:], frame)
+                entry["skipped"] = rack["skipped"]
+                if rack["data"] is not None:
+                    _put(user_library / "Presets" / "Audio Effects" / FOLDER, rack)
+                    _listed(send, [rack["name"]], wait_s)
+                    entry["devices"] = send("load_preset", track_index=places[which], path=BROWSER_PATH, name=rack["name"])["devices"]
+                    entry["holds"] = rack["holds"]
+                entry["sound"] = ("not delivered: nothing in the chain could go in a rack" if rack["data"] is None
+                                  else "from the set, in a rack" + (", with parts left out" if rack["skipped"] else ""))
+            except Exception as e:                          # a damaged set file, a rack Live would not list, a lost connection
+                entry["sound"] = f"not delivered: {type(e).__name__}: {e}"[:200]
         elif source:
             entry["sound"] = ("not delivered: no saved set was given" if als is None
                               else "not delivered: the part's sound is not a track of the saved set")

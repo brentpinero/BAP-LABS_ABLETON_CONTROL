@@ -77,25 +77,34 @@ def outcomes(delivery: dict, snapshot: dict) -> dict:
     {"parts": [{"name", "outcome", "changes"}], "preferred", "rejected", "undecided"}."""
     tracks = snapshot["tracks"]
     recs = {t["index"] for t in tracks if t["kind"] == "group" and t["name"].strip().lower().startswith("recs")}
-    taken, parts = set(), []
-    for part in delivery["parts"]:
+    grouped = delivery.get("grouped", True) and bool(recs)  # without a Recs group nothing can be moved out of it
+    taken, matched, parts = set(), {}, []
+    for n, part in enumerate(delivery["parts"]):            # by name first, for every part: an earlier delivery may
+        same = [t for t in tracks if t["index"] not in taken and t["kind"] != "group" and t["name"] == part["name"]]   # have left the same names
         sent = _notes(part["clips"])
-        found = next((t for t in tracks if t["index"] not in taken and t["kind"] != "group" and t["name"] == part["name"]), None)
-        renamed = False
-        if found is None:                                  # renamed: the same notes under another name
-            found = next((t for t in tracks if t["index"] not in taken and sent and _notes(t.get("clips", [])) == sent), None)
-            renamed = found is not None
-        if found is None:
+        same.sort(key=lambda t: (t["index"] != part.get("index"), _notes(t.get("clips", [])) != sent, -t["index"]))
+        if same:
+            matched[n] = (same[0], False)
+            taken.add(same[0]["index"])
+    for n, part in enumerate(delivery["parts"]):            # then the renamed: the same notes under another name, still in Recs
+        sent = _notes(part["clips"])
+        if n not in matched and sent:
+            other = next((t for t in tracks if t["index"] not in taken and t.get("group", -1) in recs and _notes(t.get("clips", [])) == sent), None)
+            if other is not None:
+                matched[n] = (other, True)
+                taken.add(other["index"])
+    for n, part in enumerate(delivery["parts"]):
+        if n not in matched:
             parts.append({"name": part["name"], "outcome": "deleted", "changes": []})
             continue
-        taken.add(found["index"])
-        now = _notes(found.get("clips", []))
+        found, renamed = matched[n]
+        sent, now = _notes(part["clips"]), _notes(found.get("clips", []))
         changes = []
         if renamed:
             changes.append({"what": "renamed", "to": found["name"]})
         if not found.get("mute", False):
             changes.append({"what": "unmuted"})
-        if found.get("group", -1) not in recs:
+        if grouped and found.get("group", -1) not in recs:
             changes.append({"what": "moved out of Recs"})
         if now != sent:
             changes.append({"what": "notes edited", "added": len(now - sent), "removed": len(sent - now)})

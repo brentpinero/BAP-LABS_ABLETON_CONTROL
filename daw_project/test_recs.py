@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import gzip
 import sys
+import xml.etree.ElementTree as ET
 from pathlib import Path
 
 import pytest
@@ -60,10 +61,10 @@ class Live:
                 self.position = params["clips"][-1]["start"]        # a stopped Live moves its playhead to a new clip
             return {"name": track["name"]}
         if command == "get_browser_items_at_path":
-            return {"items": [{"name": f.name, "uri": "uri:" + f.stem} for f in sorted(self.library.glob("Presets/Audio Effects/Recs sounds/*.adv"))]}
+            return {"items": [{"name": f.name, "uri": "uri:" + f.stem} for f in sorted(self.library.glob("Presets/Audio Effects/Recs sounds/*.adg"))]}
         if command == "load_preset":
             assert params["path"] == "user_library/Presets/Audio Effects/Recs sounds"
-            self.tracks[params["track_index"]]["devices"].append(params["name"].split(" ")[2])
+            self.tracks[params["track_index"]]["devices"].append("Rec sound")
             return {"item": params["name"], "devices": self.tracks[params["track_index"]]["devices"]}
         if command == "show_message":
             self.messages.append(params["text"])
@@ -73,6 +74,14 @@ class Live:
 
 SET = [{"kind": "regular", "name": "1-MIDI", "group": -1}, {"kind": "regular", "name": "Bass", "group": -1, "devices": ["Serum 2", "EQ Eight"]},
        {"kind": "group", "name": "Recs", "group": -1}, {"kind": "regular", "name": "old idea", "group": 2, "mute": True}]
+
+
+def FRAME():
+    """A one-branch Instrument Rack preset, shaped as Live's own are."""
+    return ET.fromstring('<Ableton MajorVersion="5" Creator="Ableton Live 12.4"><GroupDevicePreset><OverwriteProtectionNumber Value="3076"/>'
+                         '<Device><InstrumentGroupDevice><UserName Value="Factory"/><Branches/></InstrumentGroupDevice></Device><PresetRef/>'
+                         '<BranchPresets><InstrumentBranchPreset Id="0"><Name Value=""/><DevicePresets><AbletonDevicePreset Id="0"/></DevicePresets>'
+                         '<MixerPreset/></InstrumentBranchPreset></BranchPresets><ReturnBranchPresets/></GroupDevicePreset></Ableton>')
 
 
 def project_with_parts():
@@ -90,7 +99,10 @@ def project_with_parts():
 def saved_set(path):
     xml = ('<?xml version="1.0" encoding="UTF-8"?><Ableton MajorVersion="5" Creator="Ableton Live 12.4"><LiveSet><Tracks>'
            '<MidiTrack Id="7"><DeviceChain><DeviceChain><Devices>'
-           '<PluginDevice Id="3"><On><Manual Value="false"/></On></PluginDevice><Eq8 Id="4"><On><Manual Value="true"/></On></Eq8>'
+           '<PluginDevice Id="3"><On><Manual Value="true"/></On><PluginDesc><Vst3PluginInfo><Preset><Vst3Preset Id="69">'
+           '<IsOn Value="true"/><ProcessorState>ABCD</ProcessorState></Vst3Preset></Preset></Vst3PluginInfo></PluginDesc></PluginDevice>'
+           '<Eq8 Id="4"><On><Manual Value="true"/></On><LastPresetRef><Value><AbletonDefaultPresetRef Id="0"/></Value></LastPresetRef></Eq8>'
+           '<Saturator Id="5"><On><Manual Value="false"/></On></Saturator><AudioEffectGroupDevice Id="6"><On><Manual Value="true"/></On></AudioEffectGroupDevice>'
            '</Devices></DeviceChain></DeviceChain></MidiTrack></Tracks></LiveSet></Ableton>')
     path.write_bytes(gzip.compress(xml.encode()))
     return path
@@ -100,22 +112,28 @@ def test_parts_arrive_muted_inside_recs_best_on_top_and_the_producer_is_told(tmp
     live = Live(SET)
     live.library = tmp_path / "library"
     out = recs.deliver(live, project_with_parts(), ["part0", "part1"], "bass for  bars 17-25", als=saved_set(tmp_path / "set.als"),
-                       user_library=live.library, wait_s=1.0)
+                       user_library=live.library, wait_s=1.0, frame=FRAME())
     names = [t["name"] for t in live.tracks]
     assert names == ["1-MIDI", "Bass", "Recs (2 new)", "bass for bars 17-25 · 1", "bass for bars 17-25 · 2", "old idea"]
     first, second = live.tracks[3], live.tracks[4]
     assert first["mute"] and second["mute"] and first["group"] == second["group"] == 2
     assert first["mixer"]["volume"] == pytest.approx(0.85 - 9 / 40) and len(first["clips"][0]["notes"]) == 4 and len(second["clips"][0]["notes"]) == 5
-    assert first["clips"][0]["start"] == 64.0 and first["devices"] == ["Eq8"]                          # Live's own devices of the borrowed chain
+    assert first["clips"][0]["start"] == 64.0 and first["devices"] == ["Rec sound"]                    # the borrowed chain, as one rack
     assert out["grouped"] and out["group"] == "Recs (2 new)" and out["side_effects"] == [] and out["outside_changed"] is False
-    assert [d["index"] for d in out["delivered"]] == [3, 4] and out["delivered"][0]["sound"] == "from the set, without its plugins"
-    assert out["delivered"][0]["skipped"] == ["PluginDevice"]                                          # a plugin preset froze Live: not sent
+    assert [d["index"] for d in out["delivered"]] == [3, 4] and out["delivered"][0]["sound"] == "from the set, in a rack, with parts left out"
+    assert out["delivered"][0]["holds"] == ["PluginDevice", "Eq8"]
+    assert out["delivered"][0]["skipped"] == ["Saturator (off)", "AudioEffectGroupDevice (not built yet)"]
     assert live.messages == ["Recs: 2 new options for “bass for bars 17-25”"]
     assert live.sent.count("batch") == 1                                                               # tracks, clips and notes in one step
-    folder = live.library / "Presets" / "Audio Effects" / "Recs sounds"
-    assert [f.name.split(" ")[2] for f in folder.glob("*.adv")] == ["Eq8"]
-    text = gzip.decompress(next(folder.glob("rec 01 Eq8*.adv")).read_bytes()).decode()
-    assert "<Eq8>" in text and 'Manual Value="true"' in text and "MidiTrack" not in text               # no Id, switched on, the device alone
+    files = list((live.library / "Presets" / "Audio Effects" / "Recs sounds").glob("*.adg"))
+    assert len(files) == 1                                                                             # both parts borrow one sound: one file
+    rack = ET.fromstring(gzip.decompress(files[0].read_bytes())).find("GroupDevicePreset")
+    inner = rack.find("BranchPresets/InstrumentBranchPreset/DevicePresets")
+    assert [(p.tag, p.get("Id")) for p in inner] == [("Vst3Preset", "0"), ("AbletonDevicePreset", "1")]   # a plugin is its preset node
+    assert inner[0].find("ProcessorState").text == "ABCD"                                              # with its state
+    assert [c.tag for c in inner[1]] == ["OverwriteProtectionNumber", "Device", "PresetRef"] and inner[1].find("Device/Eq8").attrib == {"Id": "0"}
+    assert inner[1].find("PresetRef/AbletonDefaultPresetRef").get("Id") == "0" and rack.find("Device/InstrumentGroupDevice/UserName").get("Value") == "Rec sound"
+    assert rack.find("Device/InstrumentGroupDevice/Branches") is not None and "MidiTrack" not in gzip.decompress(files[0].read_bytes()).decode()
 
 
 def test_without_a_recs_group_parts_go_to_the_end_and_the_result_says_so(tmp_path):
@@ -148,12 +166,14 @@ def test_what_cannot_be_delivered_is_refused_or_named(tmp_path):
     with pytest.raises(ProjectError):
         recs.deliver(Live(SET), project_with_parts(), ["t7"], "bass")       # a track with no MIDI
     with pytest.raises(ProjectError):
-        recs.sound_presets(saved_set(tmp_path / "set.als"), "99")
+        recs.rack_preset(saved_set(tmp_path / "set.als"), "99", FRAME())
+    with pytest.raises(ProjectError):
+        recs._frame_cache.clear() or recs.rack_frame(tmp_path)                 # no Core Library rack to build from
     p = project_with_parts()
     with p.transaction("test", "own sound"):
         p.set("part0", sound_from="somewhere else")
     live = Live(SET)
     live.library = tmp_path / "library"
-    out = recs.deliver(live, p, ["part0"], "bass", als=saved_set(tmp_path / "set2.als"), user_library=live.library)
+    out = recs.deliver(live, p, ["part0"], "bass", als=saved_set(tmp_path / "set2.als"), user_library=live.library, frame=FRAME())
     assert out["delivered"][0]["sound"].startswith("not delivered")
     assert recs.inside({"tracks": [{"index": 0, "group": -1}, {"index": 1, "group": 0}, {"index": 2, "group": 1}, {"index": 3, "group": -1}]}, 0) == [1, 2]

@@ -11,8 +11,12 @@ on every delivery, not assumed), and they are told quietly: the group's name bec
 What arrives per part: a MIDI track inside the Recs group, named for the request and its
 rank, muted and not armed, with its clip and notes, its fader, and its sound. The sound of a
 part that borrowed a track's sound (search.py's {"like": track}) is that track's own device
-chain from the saved set, each device loaded as a preset file, so plugins arrive with their
-exact state and Live's own devices as Live's own devices.
+chain from the saved set, as one Instrument Rack preset: Ableton's documented way to keep a
+third-party plugin with its state ("group the plug-in to a Rack and save the Rack",
+help.ableton.com/hc/en-us/articles/209073089). Inside a rack preset a plugin is its preset
+node (the `Vst3Preset` each plugin device of a saved set already carries) and a Live device
+sits in a device-preset wrapper; the rack around them is taken from a one-branch Instrument
+Rack of Live's own Core Library.
 
 Live offers no way to make a group from a script, so the Recs group is made once by the
 producer (any group whose name starts with "Recs"). Without one the parts are added at the
@@ -21,15 +25,20 @@ end of the set, ungrouped, and the result says so.
 `live` is the Remote Script client (`send(command, params)`); the commands used are in
 harness/AbletonMCP_Extended/mirror_commands.py.
 
-State on 2026-12-12, Live 12.4.17, a scratch set: tracks, clips, notes, faders, the group's
-new name and the side-effect check ran clean (2.0 s, no side effects). Loading a third-party
-plugin's device as a preset file made this way froze Live twice (it never answered again and
-had to be force-quit), so plugin devices are NOT loaded: they are named under "skipped" until
-another route is proven. Loading Live's own devices this way is proven by the capture tooling
-(daw_bench/device_match) but has not been run through deliver() yet.
+State on 2026-12-12, Live 12.4.17, a scratch set: a part arrived inside the Recs group with
+its clip, notes, fader and a rack holding Serum 2 (as its Vst3Preset), EQ Eight, two
+Saturators and Roar from a saved set's track, in 8.9 s (most of it Live's browser noticing
+the new file; the load itself takes 0.5 s). The 10 settings of those Live devices that could
+be matched by name to the saved set are equal; the plugin's state has not been checked by
+ear or by audio. What Live taught on the way: a plugin's device written as a device preset
+(.adv) freezes Live (it has no such preset for plugins); inside a rack a Live device keeps
+an Id attribute, alone in a preset file it must have none; a rack Live cannot read is
+refused without a word. Left out of the rack and named under "skipped": devices that are
+off, racks inside the chain, Max for Live devices and Audio Unit plugins.
 """
 from __future__ import annotations
 
+import copy
 import gzip
 import hashlib
 import re
@@ -50,7 +59,7 @@ from project import Project, ProjectError  # noqa: E402
 GROUP = "Recs"
 FOLDER = "Recs sounds"                     # in the User Library, under Presets/Audio Effects
 BROWSER_PATH = "user_library/Presets/Audio Effects/" + FOLDER
-PLUGIN_TAGS = ("PluginDevice", "AuPluginDevice")   # third-party plugins: not loaded as preset files (they froze Live)
+CORE_RACKS = Path("/Applications/Ableton Live 12 Suite.app/Contents/App-Resources/Core Library/Racks/Instrument Racks")
 COLOR = 13                                 # Live's colour index for the group while it holds something new
 # what a delivery must leave exactly as it found it (get_user_state); track numbers are compared by name
 UNTOUCHED = ("detail_clip", "focused_view", "visible", "playing", "record", "loop", "tempo")
@@ -84,22 +93,73 @@ def part(project: Project, track: str, name: str) -> dict:
                       for item in sorted(entry["clips"], key=lambda i: i["clip"]["start"])]}
 
 
-def sound_presets(als: str | Path, live_track_id: str) -> List[dict]:
-    """The device chain of one track of the saved set, each top-level device (a rack counts as
-    one) as a preset file's bytes: [{"name", "data"}], in chain order."""
+_frame_cache: list = []
+
+
+def rack_frame(library: Path = CORE_RACKS) -> ET.Element:
+    """A one-branch Instrument Rack preset of Live's own, parsed: the rack a part's sound is put in."""
+    if not _frame_cache:
+        for file in sorted(library.rglob("*.adg")):
+            try:
+                root = ET.parse(gzip.open(file)).getroot()
+            except (OSError, ET.ParseError):
+                continue
+            preset = root.find("GroupDevicePreset")
+            if (preset is not None and preset.find("Device/InstrumentGroupDevice") is not None
+                    and len(preset.findall("BranchPresets/*")) == 1 and len(preset.findall("ReturnBranchPresets/*")) == 0):
+                _frame_cache.append(root)
+                break
+        else:
+            raise ProjectError(f"no one-branch Instrument Rack preset under {library} to build a sound from")
+    return copy.deepcopy(_frame_cache[0])
+
+
+def rack_preset(als: str | Path, live_track_id: str, frame: Optional[ET.Element] = None) -> dict:
+    """The device chain of one track of the saved set as one Instrument Rack preset:
+    {"name", "data" (the .adg file's bytes, None when nothing could go in), "holds": [device
+    tags, in chain order], "skipped": [what was left out and why]}."""
     root = ET.parse(gzip.open(als)).getroot()
     track = next((t for t in root.find("LiveSet/Tracks") if t.get("Id") == live_track_id), None)
     if track is None:
         raise ProjectError(f"the saved set has no track with Id {live_track_id}")
-    presets = []
-    for n, device in enumerate(track.findall("DeviceChain/DeviceChain/Devices/*")):
-        if device.tag in PLUGIN_TAGS or any(inner.tag in PLUGIN_TAGS for inner in device.iter()):
-            presets.append({"name": device.tag, "data": None})             # see the module docstring: it freezes Live
-            continue
-        data = set_presets.preset_bytes(device, dict(root.attrib))
-        same = hashlib.sha256(gzip.decompress(data)).hexdigest()[:10]       # of the XML: the gzip wrapper holds the time of day
-        presets.append({"name": f"rec {n:02d} {device.tag} {same}", "data": data})
-    return presets
+    frame = frame if frame is not None else rack_frame()
+    group = frame.find("GroupDevicePreset")
+    number = group.find("OverwriteProtectionNumber").get("Value")
+    presets, holds, skipped = [], [], []
+    for device in track.findall("DeviceChain/DeviceChain/Devices/*"):
+        on = device.find("On/Manual")
+        if on is not None and on.get("Value") == "false":
+            skipped.append(f"{device.tag} (off)")
+        elif device.tag == "PluginDevice" and device.find("PluginDesc/*/Preset/*") is not None:
+            presets.append(copy.deepcopy(device.find("PluginDesc/*/Preset/*")))   # Vst3Preset or VstPreset: state, class id, parameters
+            holds.append(device.tag)
+        elif device.tag.endswith("GroupDevice") or device.tag.startswith("MxDevice") or device.tag in ("PluginDevice", "AuPluginDevice"):
+            skipped.append(f"{device.tag} (not built yet)")
+        else:                                               # one of Live's own devices
+            prepared = ET.fromstring(gzip.decompress(set_presets.preset_bytes(device, {})))[0]
+            prepared.set("Id", "0")                         # inside a rack a device keeps an Id (alone in a preset file it must have none)
+            wrapper = ET.Element("AbletonDevicePreset")
+            ET.SubElement(wrapper, "OverwriteProtectionNumber", Value=number)
+            ET.SubElement(wrapper, "Device").append(prepared)
+            ref = ET.SubElement(wrapper, "PresetRef")
+            for last in device.findall("LastPresetRef/Value/*"):          # the preset it was made from, as the set has it
+                ref.append(copy.deepcopy(last))
+                ref[-1].set("Id", "0")
+            presets.append(wrapper)
+            holds.append(device.tag)
+    if not presets:
+        return {"name": None, "data": None, "holds": [], "skipped": skipped}
+    for n, preset in enumerate(presets):
+        preset.attrib.clear()
+        preset.set("Id", str(n))
+    slot = group.find("BranchPresets")[0].find("DevicePresets")
+    for old in list(slot):
+        slot.remove(old)
+    slot.extend(presets)
+    for name in group.findall("Device/InstrumentGroupDevice/UserName"):
+        name.set("Value", "Rec sound")
+    xml = b'<?xml version="1.0" encoding="UTF-8"?>\n' + ET.tostring(frame, encoding="utf-8")
+    return {"name": f"rec {hashlib.sha256(xml).hexdigest()[:12]}", "data": gzip.compress(xml), "holds": holds, "skipped": skipped}
 
 
 def side_effects(before: dict, after: dict, new: set) -> List[str]:
@@ -128,7 +188,7 @@ def _others(snapshot: dict, skip: set) -> list:
 
 
 def deliver(live, project: Project, parts: Iterable[str], request: str, als: Optional[str | Path] = None,
-            user_library: Path = set_presets.USER_LIBRARY, wait_s: float = 30.0) -> dict:
+            user_library: Path = set_presets.USER_LIBRARY, wait_s: float = 30.0, frame: Optional[ET.Element] = None) -> dict:
     """Adds `parts` (track ids of the project, best first) to the set open in Live and tells the
     producer. Returns {"delivered": [{"name", "index", "notes", "devices", "sound"}], "grouped",
     "group", "side_effects" ([] when Live was left as found), "outside_changed", "commands"}."""
@@ -170,19 +230,17 @@ def deliver(live, project: Project, parts: Iterable[str], request: str, als: Opt
         source = project.get(track).get("sound_from", "")
         entry = {"name": spec["name"], "index": places[which], "notes": sum(len(c["notes"]) for c in spec["clips"]), "devices": [], "sound": "none"}
         if als is not None and re.fullmatch(r"t\d+", source):
-            presets = sound_presets(als, source[1:])
-            folder = user_library / "Presets" / "Audio Effects" / FOLDER
-            folder.mkdir(parents=True, exist_ok=True)
-            entry["skipped"] = [p["name"] for p in presets if p["data"] is None]
-            presets = [p for p in presets if p["data"] is not None]
-            for preset in presets:
-                (folder / (preset["name"] + ".adv")).write_bytes(preset["data"])
-            if presets:
-                _listed(send, [p["name"] for p in presets], wait_s)
-            for preset in presets:
-                loaded = send("load_preset", track_index=places[which], path=BROWSER_PATH, name=preset["name"])
-                entry["devices"] = loaded["devices"]
-            entry["sound"] = "from the set, without its plugins" if entry["skipped"] else "from the set"
+            rack = rack_preset(als, source[1:], frame)
+            entry["skipped"] = rack["skipped"]
+            if rack["data"] is not None:
+                folder = user_library / "Presets" / "Audio Effects" / FOLDER
+                folder.mkdir(parents=True, exist_ok=True)
+                (folder / (rack["name"] + ".adg")).write_bytes(rack["data"])
+                _listed(send, [rack["name"]], wait_s)
+                entry["devices"] = send("load_preset", track_index=places[which], path=BROWSER_PATH, name=rack["name"])["devices"]
+                entry["holds"] = rack["holds"]
+            entry["sound"] = ("not delivered: nothing in the chain could go in a rack" if rack["data"] is None
+                              else "from the set, in a rack" + (", with parts left out" if rack["skipped"] else ""))
         elif source:
             entry["sound"] = ("not delivered: no saved set was given" if als is None
                               else "not delivered: the part's sound is not a track of the saved set")
@@ -209,7 +267,8 @@ def _listed(send, names: List[str], wait_s: float) -> dict:
             listing = send("get_browser_items_at_path", path=BROWSER_PATH)
         except Exception:  # noqa: BLE001  (a folder Live has not scanned yet is "not found")
             listing = {}
-        uris = {item["name"].rsplit(".adv", 1)[0]: item["uri"] for item in listing.get("items", [])}
+        uris = {item["name"].rsplit(".", 1)[0] if item["name"].endswith((".adv", ".adg")) else item["name"]: item["uri"]
+                for item in listing.get("items", [])}
         if all(name in uris for name in names):
             return uris
         if time.time() > deadline:

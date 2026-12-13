@@ -104,7 +104,7 @@ result = found["settled"]
 `recs.py` adds chosen parts to the set open in Live as muted tracks inside a group whose name
 starts with "Recs" (made once by the producer: Live has no way to make a group from a script),
 best on top, each with its clip, notes, fader and sound. A part that borrowed a track's sound
-gets that track's own device chain from the saved set, loaded as preset files. The group is
+gets that track's own device chain from the saved set, as one Instrument Rack. The group is
 renamed "Recs (n new)" and one line appears in Live's status bar. Every delivery reads Live's
 selection, transport, armed and soloed tracks and every other track before and after, and
 reports any difference under `side_effects` and `outside_changed`.
@@ -115,10 +115,15 @@ recs.deliver(live, project, ["t_part1", "t_part2"], request="bass for bars 17-25
 
 Run on a scratch set in Live 12.4.17: two parts arrived inside the group in 2.0 s, muted, not
 armed, with clips, notes and fader levels, and the check found no side effects (a stopped
-set's playhead moves to a new clip; the Remote Script puts it back). Loading a third-party
-plugin's device as a preset file froze Live twice, so plugin devices are left out and named
-under `skipped`; a route for plugins with their state is still to be found. Live's own devices
-of a borrowed chain have not been run through `deliver` in Live yet.
+set's playhead moves to a new clip; the Remote Script puts it back). A part with a borrowed
+sound arrived in 8.9 s with one Instrument Rack holding Serum 2, EQ Eight, two Saturators and
+Roar from the saved set's track; the load itself takes 0.5 s and the rest is Live's browser
+noticing the new file. A plugin goes into the rack as the preset node its device carries in
+the saved set, which is how Live itself keeps a plugin with its state (Ableton's advice is
+to group the plug-in into a Rack and save the Rack; a plugin written as a device preset froze
+Live). The 10 Live-device settings that could be matched by name equal the saved set's; the
+plugin's state has not been checked by audio. Racks inside a chain, Max for Live devices,
+Audio Units and devices that are off are left out and named under `skipped`.
 
 ## A project directory
 

@@ -220,6 +220,24 @@ def test_a_stopped_playhead_is_put_back_and_a_playing_one_is_left_alone(monkeypa
     track.create_midi_clip, track.arrangement_clips = clip, [Obj(start_time=32.0, name="")]
     mc.fill_track(ctx, {"track_index": 2, "clips": [{"start": 32.0, "length": 4.0}]})
     assert song.current_song_time == 8.0
+    song.current_song_time = 32.0                            # Live moving it to the clip a moment later
+    for callback in ctx.later:
+        callback()
+    assert song.current_song_time == 8.0
+    song.current_song_time = 20.0                            # the user moving it is left alone
+    for callback in ctx.later:
+        callback()
+    assert song.current_song_time == 20.0
+    ctx2 = Ctx()
+    song2, track2 = ctx2._song, ctx2._song.tracks[2]
+    song2.is_playing, song2.current_song_time = False, 8.0
+    type(song2.view).detail_clip = property(lambda self: "a clip", lambda self, value: 1 / 0)   # a view that cannot be put back
+    track2.create_midi_clip, track2.arrangement_clips = (lambda start, length: setattr(song2, "current_song_time", start)), [Obj(start_time=32.0, name="")]
+    try:
+        mc.fill_track(ctx2, {"track_index": 2, "clips": [{"start": 32.0, "length": 4.0}]})
+        assert song2.current_song_time == 8.0                # the playhead is put back all the same
+    finally:
+        del type(song2.view).detail_clip
     song.is_playing, song.current_song_time = True, 9.0
     track.create_midi_clip = lambda start, length: None
     mc.fill_track(ctx, {"track_index": 2, "clips": [{"start": 32.0, "length": 4.0}]})

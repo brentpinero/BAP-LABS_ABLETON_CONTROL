@@ -231,22 +231,38 @@ def _quietly(ctx, params, work):
     target = params.get("track_index")
     target = before[target] if isinstance(target, int) and 0 <= target < len(before) else None
 
+    starts = [spec.get("start") for command in [{"params": params}] + list(params.get("commands", ()))
+              for spec in command.get("params", {}).get("clips", ())]
+
+    def put_back_playhead(later):
+        # later: only where Live itself took it to one of the clips this command made
+        if playhead is None or _get(song, "is_playing", False):
+            return
+        now = song.current_song_time
+        if abs(now - playhead) > 1e-9 and (not later or any(abs(now - s) < 1e-6 for s in starts if s is not None)):
+            song.current_song_time = playhead
+
+    def put_back_selection(later):
+        now = _get(view, "selected_track")
+        ours = now not in before or now == target           # later: only undo a move this command caused
+        if track is not None and now != track and (ours or not later):
+            view.selected_track = track
+
+    def put_back_clip(later):
+        if clip is not None and _get(view, "detail_clip") != clip:
+            view.detail_clip = clip
+
+    def put_back_arms(later):
+        for t in song.tracks:
+            if _get(t, "can_be_armed", False) and _get(t, "arm", False) and t not in armed:
+                t.arm = False
+
     def tidy(later=False):
-        try:
-            now = _get(view, "selected_track")
-            ours = now not in before or now == target       # later: only undo a move this command caused
-            if track is not None and now != track and (ours or not later):
-                view.selected_track = track
-            if clip is not None and _get(view, "detail_clip") != clip:
-                view.detail_clip = clip
-            for t in song.tracks:
-                if _get(t, "can_be_armed", False) and _get(t, "arm", False) and t not in armed:
-                    t.arm = False
-            if (not later and playhead is not None and not _get(song, "is_playing", False)
-                    and abs(song.current_song_time - playhead) > 1e-9):
-                song.current_song_time = playhead
-        except Exception:
-            pass                                    # the selected thing was deleted by the work
+        for step in (put_back_playhead, put_back_selection, put_back_clip, put_back_arms):
+            try:                                    # each on its own: one that cannot be done (the
+                step(later)                         # selected thing was deleted) must not stop the rest
+            except Exception:
+                pass
 
     _busy[0] = True
     if step:

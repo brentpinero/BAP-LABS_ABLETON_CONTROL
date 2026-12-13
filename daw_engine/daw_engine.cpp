@@ -89,7 +89,9 @@ static int render (const juce::var& job)
     params.bitDepth = 32;
     params.sampleRateForAudio = (double) job.getProperty ("sample_rate", 48000.0);
     params.blockSizeForAudio = (int) job.getProperty ("block", 512);
-    params.time = te::TimeRange (te::TimePosition(), te::TimeDuration::fromSeconds ((double) job.getProperty ("seconds", 8.0)));
+    // "start": where in the song the render begins (seconds); "seconds": how long it is
+    params.time = te::TimeRange (te::TimePosition::fromSeconds ((double) job.getProperty ("start", 0.0)),
+                                 te::TimeDuration::fromSeconds ((double) job.getProperty ("seconds", 8.0)));
     params.tracksToDo = te::toBitSet (te::getAllTracks (*edit));
     params.useMasterPlugins = true;                        // off by default: the master chain would be skipped
     const auto t0 = Clock::now();

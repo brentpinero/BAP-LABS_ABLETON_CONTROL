@@ -490,6 +490,52 @@ def test_a_stem_is_the_track_as_its_key_moved_it_without_the_key(tmp_path):
     assert null_dbfs(bus, stem * 10 ** (-6.0 / 20)) < -100                           # the group: the pad after its fader, before the group's
 
 
+def test_a_render_goes_on_without_plugins_that_fail_to_load_or_swallow_the_mix(tmp_path, monkeypatch):
+    p = Project.new(tempo=120, sample_rate=48000)
+    with p.transaction("test", "song"):
+        track = p.add("track", name="Synth")
+        for device in ("fine", "broken"):
+            p.add("device", id=device, track=track, plugin={"format": "vst3", "bundle": f"/x/{device}.vst3", "class_name": device})
+        p.add("clip", track=track, start=0, length=4, type="midi")
+        p.add("device", id="mute", track="project", plugin={"format": "vst3", "bundle": "/x/mute.vst3", "class_name": "mute"})
+    jobs = []
+
+    def engine(mode, job, job_path, timeout):                  # stands in for daw_engine
+        slots = [s["class_name"] for t in job["project_tracks"] for s in t["chain"]]
+        jobs.append((slots, [s["class_name"] for s in job["master_chain"]]))
+        if "broken" in slots:
+            return {"error": "track 0: devices failed to load: the plugin rejected the bypass change"}
+        if job["master_chain"]:
+            return {"ok": True, "wrote_audio": False}          # the master plugin swallowed it: nothing but silence
+        sf.write(job["output"], np.full((4800, 2), 0.1), 48000, subtype="FLOAT")
+        return {"ok": True, "wrote_audio": True}
+
+    monkeypatch.setattr(rd, "_run_engine", engine)
+    monkeypatch.setattr(rd, "unloadable", lambda project, directory, owner, timeout=120, swallows=False:
+                        ["mute"] if owner == "project" and swallows else ["broken"] if owner != "project" else [])
+    strict = rd.render_project(p, tmp_path, tmp_path / "out" / "a.wav", 0.1)
+    assert not strict["ok"] and "failed to load" in strict["error"]            # the default is to say so and stop
+    result = rd.render_project(p, tmp_path, tmp_path / "out" / "b.wav", 0.1, tolerate=True)
+    assert result["ok"] and not result["silent"] and result["left_out"] == ["broken", "mute"]
+    assert jobs[-1] == (["fine"], [])                                          # rendered with what does work
+    assert sorted(d["id"] for d in p.query("device") if d.get("enabled", True)) == ["broken", "fine", "mute"]   # the project itself is untouched
+
+
+@needs_engine
+def test_a_render_can_start_partway_through_the_song(tmp_path):
+    rate = 48000
+    t = np.arange(4 * rate) / rate
+    sf.write(tmp_path / "ramp.wav", 0.5 * np.sin(2 * np.pi * 440 * t) * t / 4.0, rate, subtype="FLOAT")   # a level that says where it is
+    p = Project.new(tempo=120, sample_rate=rate)
+    with p.transaction("test", "ramp"):
+        p.set("project", pan_law="0+3")
+        p.add("clip", track=p.add("track", name="Ramp"), start=0.0, length=8.0, type="audio", file="ramp.wav")
+    whole = sf.read(rd.render_project(p, tmp_path, tmp_path / "out" / "whole.wav", seconds=4.0)["output"])[0][:, 0]
+    part = sf.read(rd.render_project(p, tmp_path, tmp_path / "out" / "part.wav", seconds=1.5, start=2.0)["output"])[0][:, 0]
+    assert abs(len(part) - int(1.5 * rate)) <= 1
+    assert null_dbfs(part[:len(part) - 1], whole[2 * rate:2 * rate + len(part) - 1]) < -100              # the same audio as the whole render there
+
+
 @needs_engine
 def test_a_clip_of_a_file_with_a_tempo_in_its_name_stops_where_the_clip_ends(tmp_path):
     """A clip keeps the place and length the song gives it. For one real sample-pack loop Tracktion

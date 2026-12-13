@@ -27,8 +27,10 @@ from typing import List, Optional
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
+import fit  # noqa: E402
 import handoff  # noqa: E402
 import render as rd  # noqa: E402
+import search  # noqa: E402
 from project import FILE, HISTORY_LIMIT, Project, ProjectError, blob_path, put_blob  # noqa: E402
 from song import PLUGIN_DIRS, Song  # noqa: E402
 
@@ -38,7 +40,7 @@ SANDBOX_EXEC = "/usr/bin/sandbox-exec"
 SANDBOX_PROFILE = '(version 1)(allow default)(deny network*)(deny file-write*)(allow file-write* (literal "/dev/null"))'
 # what a script may ask of LocalHost
 HOST_OPS = ("render", "plugin_parameters", "freeze_audio", "reverse_audio", "play", "stop", "seek", "position",
-            "export_midi", "push_to_live")
+            "export_midi", "push_to_live", "section_context", "try_parts")
 DIFF_LIMIT = 200
 MAX_NEW_BLOB_BYTES = 256 * 1024 * 1024       # presets one script may add
 
@@ -230,6 +232,30 @@ class LocalHost:
         """The live engine if it holds a song; stop and position never start one."""
         t = self.transport
         return t.engine if t is not None and t.loaded is not None and t.engine.process.poll() is None else None
+
+    def _search(self, document: str, start: float, end: float) -> search.Search:
+        project = Project.loads(document)
+        _check_bundles(project.query("device"))
+        return search.Search(project, self.directory, _beats(start), _beats(end))
+
+    def section_context(self, document: str, start: float, end: float) -> dict:
+        """What a new part between two beats has to fit (the section is rendered once and kept)."""
+        found = self._search(document, start, end)
+        context = found.context()
+        return {**context["harmony"], "groove": context["groove"], "sounds": fit.sounds(found.project),
+                "left_out": context["left_out"], "seconds": found.timings["context_s"]}
+
+    def try_parts(self, document: str, start: float, end: float, candidates: list, keep: int = 3) -> dict:
+        """Candidates rendered alone, scored against the section and ranked; nothing is written."""
+        found = self._search(document, start, end)
+        candidates = search.checked(candidates, found.end - found.start)
+        for candidate in candidates:                      # plugin paths a script names are checked like any other
+            _check_bundles([d for d in candidate["sound"].get("devices", []) if isinstance(d, dict) and isinstance(d.get("plugin"), dict)])
+        results = found.run(candidates)
+        offered = search.pick(results, max(1, min(int(keep), len(results))))
+        return {"results": [{k: v for k, v in r.items() if k != "candidate"} for r in results],
+                "offered": [results.index(r) for r in offered], "settled": search.settled(results, keep=max(1, int(keep))),
+                "per_minute": found.per_minute(), "left_out": sorted(found.left_out)}
 
     def render(self, document: str, stems: bool = False, seconds: Optional[float] = None) -> dict:
         project = Project.loads(document)

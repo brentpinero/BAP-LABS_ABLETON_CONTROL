@@ -378,6 +378,37 @@ class Song:
         """Render the song as it is now (uncommitted edits included): {ok, output, analysis: {lufs_integrated, true_peak_dbtp, band_energy_fractions, ...}, delta vs the previous render, stems per track if asked}."""
         return self.host.render(self.project.dumps(), stems, seconds)
 
+    # ---- trying parts for a section -------------------------------------------------------
+    def section(self, start: float, end: float) -> dict:
+        """What a new part from `start` to `end` beats must fit, read from the song: {name (key), scale, roots (pitch class per bar), groove (16 weights: where the mix hits), sounds (tracks to borrow a sound from), left_out}. Rendered once, then reused."""
+        return self.host.section_context(self.project.dumps(), start, end)
+
+    def try_parts(self, start: float, end: float, candidates: Iterable[dict], keep: int = 3) -> dict:
+        """Render and score up to 64 candidate parts without changing the song. Candidate: {name, role, notes: [(pitch, start in section, length, velocity)], sound: {like: track} or {devices}}. Returns {results, offered (indices), settled, per_minute}."""
+        candidates = [self._by_id(c) for c in candidates]
+        found = self.host.try_parts(self.project.dumps(), start, end, candidates, keep)
+        for result, candidate in zip(found["results"], candidates):
+            result["candidate"] = candidate
+        return found
+
+    def _by_id(self, candidate: dict) -> dict:
+        """A candidate whose borrowed sound names its track by id (scripts may give a name)."""
+        sound = candidate.get("sound") if isinstance(candidate, dict) else None
+        if isinstance(sound, dict) and isinstance(sound.get("like"), str):
+            return {**candidate, "sound": {**sound, "like": self.find(sound["like"])}}
+        return dict(candidate) if isinstance(candidate, dict) else candidate
+
+    def add_part(self, candidate: dict, start: float, end: float, volume_db: Optional[float] = None) -> str:
+        """Write a candidate (as given to try_parts) into the song as a new track with its sound and one clip from `start` to `end` beats; `volume_db`: its fader, e.g. a result's suggested_volume_db. Returns the track id."""
+        import search                                      # here, not at the top: it brings the renderer with it
+        start, end = float(start), float(end)
+        if not (math.isfinite(start) and math.isfinite(end) and 0 <= start < end):
+            raise ProjectError("a part runs from a start beat to a later end beat")
+        candidate = search.checked([self._by_id(candidate)], end - start)[0]
+        if volume_db is not None:
+            candidate["volume_db"] = max(-120.0, min(12.0, float(volume_db)))
+        return search.write_part(self._edit(), candidate, start, end)
+
     # ---- automation -----------------------------------------------------------------------
     def _automated(self, target: str) -> str:
         """The record automation belongs to: a device or send id as given, else a track or "master"."""

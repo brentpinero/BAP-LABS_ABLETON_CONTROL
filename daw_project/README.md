@@ -62,6 +62,43 @@ result = song.render()["analysis"]["lufs_integrated"]
 ''', label="bass line", dry_run=True)
 ```
 
+### Trying parts for a section
+
+A script can ask what a new part has to fit, try many candidates without changing the song, and
+keep the ones worth keeping:
+
+```python
+agent.execute("path/to/song", '''
+here = song.section(64, 96)                       # bars 17 to 25: key, each bar's root, where the mix hits
+bass = here["sounds"][0]["track"]                 # a track of the set to borrow a sound from
+lines = [{"name": f"line {i}", "role": "bass", "sound": {"like": bass},
+          "notes": [(36 + (root - 36) % 12, bar * 4 + step, 0.5, 100)
+                    for bar, root in enumerate(here["roots"]) if root is not None for step in steps]}
+         for i, steps in enumerate(([0, 2], [0, 1.5, 3], [0, 0.75, 2, 2.75]))]
+found = song.try_parts(64, 96, lines, keep=2)
+for i in found["offered"]:
+    best = found["results"][i]
+    song.add_part(best["candidate"], 64, 96, best.get("suggested_volume_db"))
+result = found["settled"]
+''', label="bass options for bars 17 to 25")
+```
+
+- `search.py` renders the section's mix once and keeps it, then renders each candidate's track
+  alone, four engine processes at a time. `fit.py` scores the notes against the set (its scale,
+  each bar's root, where the rendered mix has its hits, the role's register and density) and the
+  audio against the mix (how much of the part's band energy lies where the mix already is).
+  Scores run 0 to 1; the weights are a first version.
+- `offered` are the best that differ from each other; `settled` says whether more tries would
+  change the answer (best three unchanged for 10 tries and leading by 0.02; uncalibrated).
+- On the copy of a real 81-track set, 8 bars: 56 candidates a minute after a one-off 47 s for
+  the context (longer the first time a plugin has to be left out). Lines written in key score
+  0.87 on average, lines moved a semitone out 0.54.
+- A hosted plugin that cannot be loaded, or one on the master that turns the mix into silence, is
+  left out of these renders and named under `left_out`. On that set two of the four hosted
+  master plugins are: one outputs silence in the plugin host, one refuses to load.
+- Not there yet: a palette of sounds beyond what the set already holds, a key for sets with no
+  MIDI, and weights learned from what is kept.
+
 ## A project directory
 
 | Path | Keep in git? |

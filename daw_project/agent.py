@@ -28,6 +28,7 @@ from typing import List, Optional
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import fit  # noqa: E402
+import gates  # noqa: E402
 import recs  # noqa: E402
 import trajectory  # noqa: E402
 import handoff  # noqa: E402
@@ -41,6 +42,8 @@ SANDBOX_EXEC = "/usr/bin/sandbox-exec"
 # last matching rule wins: everything readable and runnable, nothing written, nothing sent
 SANDBOX_PROFILE = '(version 1)(allow default)(deny network*)(deny file-write*)(allow file-write* (literal "/dev/null"))'
 # what a script may ask of LocalHost
+GATE = gates.for_tracks                                    # what a delivery to Live must pass; None only in tests that are not about it
+
 HOST_OPS = ("render", "plugin_parameters", "freeze_audio", "reverse_audio", "play", "stop", "seek", "position",
             "export_midi", "push_to_live", "section_context", "try_parts", "recommend", "recs_outcomes")
 DIFF_LIMIT = 200
@@ -223,9 +226,18 @@ class LocalHost:
         if not isinstance(tracks, list) or not all(isinstance(t, str) for t in tracks) or not 1 <= len(tracks) <= recs.MAX_PARTS:
             raise ProjectError(f"recommend takes 1 to {recs.MAX_PARTS} track ids")
         project = Project.loads(document)
+        blocked = {}
+        if GATE is not None:                               # nothing reaches Live that the gates hold back (gates.py)
+            verdict = GATE(project, self.directory, tracks)
+            blocked = verdict["blocked"]
+            tracks = [t for t in tracks if project.get(t).get("name", t) in verdict["pass"]]
+            if not tracks:
+                self.record.write("withheld", request=str(request)[:500], blocked=blocked, scores=verdict.get("scores"))
+                return {"delivered": [], "withheld": True, "blocked": blocked, "grouped": False}
         with self._connected() as client:
             saved = client.send("get_set_snapshot", {"params": "none", "clips": False, "count": 0}).get("file_path") or ""
             result = recs.deliver(client, project, tracks, str(request), als=saved if saved and Path(saved).exists() else None)
+        result["blocked"] = blocked
         parts = [dict(recs.part(project, track, entry["name"]), track=track, index=entry["index"]) for track, entry in zip(tracks, result["delivered"])]
         try:                                               # the parts are in Live: a log that cannot be written must not ask for them again
             self.record.write("delivery", request=str(request)[:500], grouped=result["grouped"], parts=parts, result=result)

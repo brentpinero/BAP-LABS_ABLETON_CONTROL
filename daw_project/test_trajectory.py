@@ -85,7 +85,8 @@ def test_a_script_run_is_written_down_with_its_code_result_and_engine_calls(tmp_
     assert [s["result"]["ok"] for s in record.events("step")] == [True, False]
 
 
-def test_a_delivery_and_what_became_of_it_reach_the_trajectory(tmp_path):
+def test_a_delivery_and_what_became_of_it_reach_the_trajectory(tmp_path, monkeypatch):
+    monkeypatch.setattr(agent, "GATE", lambda project, directory, tracks: {"pass": [project.get(t)["name"] for t in tracks], "blocked": {}})
     project_with_parts().save(tmp_path)
     live = Live([{"kind": "regular", "name": "Drums", "group": -1}, {"kind": "group", "name": "Recs", "group": -1}, {"kind": "regular", "name": "x", "group": 1}])
 
@@ -110,3 +111,23 @@ def test_a_delivery_and_what_became_of_it_reach_the_trajectory(tmp_path):
     assert not no_live["ok"] and "DAW_LIVE_PUSH" in no_live["error"]
     dry = agent.execute(tmp_path, "result = song.recommend(['line a'], 'x')", live=Connected, dry_run=True)
     assert not dry["ok"] and "dry run" in dry["error"]
+
+
+def test_parts_the_gates_block_never_reach_live_and_a_batch_with_none_left_is_withheld(tmp_path, monkeypatch):
+    project_with_parts().save(tmp_path)
+    live = Live([{"kind": "regular", "name": "Drums", "group": -1}, {"kind": "group", "name": "Recs", "group": -1}, {"kind": "regular", "name": "x", "group": 1}])
+
+    class Connected:
+        def __enter__(self): return live
+        def __exit__(self, *a): return False
+    record = trajectory.Recorder(tmp_path)
+    first = lambda project, directory, tracks: {"pass": [project.get(tracks[0])["name"]], "blocked": {project.get(t)["name"]: ["held"] for t in tracks[1:]}}
+    monkeypatch.setattr(agent, "GATE", first)
+    r = agent.execute(tmp_path, "result = song.recommend(['line a', 'line b'], 'bass for the drop')", live=Connected, record=record)
+    assert r["ok"] and len(r["result"]["delivered"]) == 1 and list(r["result"]["blocked"].values()) == [["held"]]
+    sent = len(live.sent)
+    monkeypatch.setattr(agent, "GATE", lambda project, directory, tracks: {"pass": [], "blocked": {project.get(t)["name"]: ["held"] for t in tracks}, "scores": {}})
+    r = agent.execute(tmp_path, "result = song.recommend(['line a', 'line b'], 'again')", live=Connected, record=record)
+    assert r["ok"] and r["result"]["withheld"] and r["result"]["delivered"] == [] and len(r["result"]["blocked"]) == 2
+    assert len(live.sent) == sent                      # Live was not spoken to
+    assert len(record.events("delivery")) == 1 and record.events("withheld")[0]["request"] == "again"

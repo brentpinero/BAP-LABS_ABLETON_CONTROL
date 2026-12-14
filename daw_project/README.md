@@ -210,3 +210,24 @@ from one song's 69 stems (chance of first: 11%):
 None of them is a judge. They are weak tie-breakers at best on this material (dense, bass-heavy,
 many layers). The foreign versions come from the same song, so a coin there is partly fair. A
 learned stem-coherence model is the candidate for this half and has not been run.
+
+## Ears, cards and gates (plan: `docs/recs_plan.md`)
+
+`ears.py` runs the Max for Live analysis on sandbox renders: each playing track's stem for a
+section, heard per bar with the harness's own band, role and masking code. Stems are kept under a
+fingerprint of their track, so an edit re-renders one track. On the 81-track set, a 16-bar section
+with 41 playing tracks: 46 s cold, 0.5 s from the cache.
+
+`section_card()` says what plays, by mix role, in which bars and how loud, and where three or more
+tracks crowd one band. `part_card()` says the same of a candidate against it: its role, the tracks of
+that role it sounds on top of, its level against them, and what it clashes with.
+
+`gates.py` holds a batch back before any judge ranks it: one sound for every option, a sound that is
+already playing, a full role with nothing replaced, a silent part, tones the section does not play, a
+line the judge finds generic. `song.recommend` runs the gates first; a batch with nothing left is
+withheld and logged. Replaying the first real delivery (three lines, one borrowed sound): all three
+blocked, on three to four rules each, in 3.8 s.
+
+Limits: a part cannot yet say which track it replaces, so every part is judged as an addition; the
+role of a part with no borrowed sound is guessed from its spectrum, which is unreliable; the copy
+still lacks 592 stock devices, so levels are those of the copy.

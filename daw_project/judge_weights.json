@@ -40,5 +40,19 @@
   "template": 0.716,
   "transpose": 0.926
  },
- "passes": true
+ "passes": true,
+ "bar": 0.767,
+ "false_accepts": {
+  "cases": 81,
+  "bar": 0.767,
+  "real_admitted": 0.605,
+  "wrong_admitted": {
+   "foreign": 0.068,
+   "scramble": 0.031,
+   "shift": 0.099,
+   "template": 0.008,
+   "transpose": 0.114
+  },
+  "all_wrong_admitted": 0.067
+ }
 }

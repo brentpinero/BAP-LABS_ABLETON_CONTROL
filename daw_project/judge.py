@@ -217,12 +217,49 @@ def over_generic(notes: Sequence, case: dict, weights: np.ndarray) -> float:
     return round(1.0 / (1.0 + math.exp(-max(-30.0, min(30.0, gap)))), 4)
 
 
+def false_accepts(found: List[dict], admit: float = 0.6) -> dict:
+    """How often the judge lets a wrong line through, at the bar that lets `admit` of real parts through.
+    A line's margin is its score less the generic line's in the same case (what over_generic turns into a
+    chance), with weights fitted on the other sets. Returns {"bar" (as a chance), "real_admitted",
+    "wrong_admitted": {kind: share}, "all_wrong_admitted", "cases"}."""
+    rows = []
+    for case in found:
+        low = min(n[0] for n in case["real"])
+        rows.append((case.get("set", 0), features(case["real"], case), features(generic(case, low), case),
+                     [(kind, features(notes, case), features(generic(case, min(n[0] for n in notes)), case))
+                      for kind, versions in case["wrong"].items() for notes in versions]))
+    real, wrong = [], []
+    for held in sorted({r[0] for r in rows}):
+        train = [(s, f, [(k, wf) for k, wf, _ in w]) for s, f, _, w in rows if s != held]
+        if not train:
+            continue
+        weights = fit_weights(_differences(train))
+        for s, f, g, w in rows:
+            if s == held:
+                real.append(float((f - g) @ weights))
+                wrong += [(kind, float((wf - wg) @ weights)) for kind, wf, wg in w]
+    if not real:
+        return {"cases": 0}
+    bar = float(np.quantile(real, 1.0 - admit))
+    kinds = sorted({k for k, _ in wrong})
+    return {"cases": len(real), "bar": round(1.0 / (1.0 + math.exp(-max(-30.0, min(30.0, bar)))), 3),
+            "real_admitted": round(float(np.mean([m >= bar for m in real])), 3),
+            "wrong_admitted": {k: round(float(np.mean([m >= bar for kk, m in wrong if kk == k])), 3) for k in kinds},
+            "all_wrong_admitted": round(float(np.mean([m >= bar for _, m in wrong])), 3)}
+
+
 def load(path: Path = WEIGHTS) -> Optional[np.ndarray]:
     """The fitted weights in FEATURES order, or None when none have been fitted."""
     if not path.exists():
         return None
     saved = json.loads(path.read_text())["weights"]
     return np.array([saved.get(name, 0.0) for name in FEATURES])
+
+
+def bar(path: Path = WEIGHTS) -> float:
+    """The chance over the generic line a part must reach to be offered: the bar that admitted 60% of real
+    parts on sets left out (false_accepts), or 0.5 where none has been measured."""
+    return float(json.loads(path.read_text()).get("bar", 0.5)) if path.exists() else 0.5
 
 
 def score(notes: Sequence, case: dict, weights: np.ndarray) -> float:

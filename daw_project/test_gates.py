@@ -18,10 +18,10 @@ def test_a_good_batch_passes_and_each_rule_blocks_what_it_names():
     found = gates.check([item("same 1", sound="t1"), item("same 2", sound="t1")], playing={"t1"})
     assert not found["deliver"] and all("every option uses the same sound" in why and any("already playing" in w for w in why) for why in found["blocked"].values())
     found = gates.check([item("stacked", card=crowd), item("silent", card={"silent": True}), item("off", with_section=0.6),
-                         item("generic", judged=0.5), item("fine", sound="t3")], playing={"t1"})
+                         item("generic", judged=0.5), item("fine", sound="t3")], playing={"t1"}, generic=0.75)
     assert found["pass"] == ["fine"] and found["deliver"]
     why = found["blocked"]
-    assert "on top of 3 bass tracks" in why["stacked"][0] and "no sound" in why["silent"][0] and "60%" in why["off"][0] and "generic" in why["generic"][0]
+    assert "on top of 3 bass tracks" in why["stacked"][0] and "no sound" in why["silent"][0] and "60%" in why["off"][0] and "0.50 over a generic line, under the 0.75" in why["generic"][0]
     assert gates.check([item("instead", sound="t1", replaces=["t1"])], playing={"t1"})["pass"] == ["instead"]   # replacing the track it borrows from
     assert gates.check([item("alone", sound="t1")], playing=set())["pass"] == ["alone"]                          # one option is not "the same sound for all"
     assert gates.check([item("unscored", with_section=None, judged=None)])["deliver"] and gates.check([]) == {"pass": [], "blocked": {}, "deliver": False}

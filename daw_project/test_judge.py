@@ -55,6 +55,9 @@ def test_weights_are_fitted_and_tested_on_sets_left_out():
     assert r["cases"] == len(found) and set(r["wins"]) == {"foreign", "scramble", "shift", "template", "transpose"} == set(r["wins_unseen"])
     assert set(r["weights"]) == set(jd.FEATURES) and 0.0 <= r["first"] <= 1.0 and isinstance(r["passes"], bool)
     assert jd.validate([c for c in found if c["set"] == 0])["cases"] == 0   # one set alone leaves nothing to fit on
+    fa = jd.false_accepts(found)
+    assert fa["cases"] == len(found) and 0.55 <= fa["real_admitted"] <= 0.7 and set(fa["wrong_admitted"]) == set(r["wins"])
+    assert 0.0 <= fa["all_wrong_admitted"] <= 1.0 and 0.0 < fa["bar"] < 1.0 and jd.false_accepts([c for c in found if c["set"] == 0]) == {"cases": 0}
 
 
 def test_a_section_becomes_a_case_and_a_part_is_measured_against_the_generic_line():

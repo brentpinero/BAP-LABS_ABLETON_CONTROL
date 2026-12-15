@@ -168,8 +168,12 @@ def checked(candidates: Sequence, length: float) -> List[dict]:
                 raise ProjectError(f"candidate {i}: each device is a dict with a \"plugin\" dict")
         if not isinstance(sound, dict) or not (isinstance(sound.get("like"), str) or isinstance(sound.get("devices"), list)):
             raise ProjectError(f"candidate {i}: \"sound\" is {{\"like\": track}} or {{\"devices\": [...]}}")
+        replaces = c.get("replaces", [])
+        if not (isinstance(replaces, (list, tuple)) and len(replaces) <= 8 and all(isinstance(t, str) for t in replaces)):
+            raise ProjectError(f"candidate {i}: \"replaces\" is a list of up to 8 track ids")
         clean.append({"name": str(c.get("name", f"candidate {i}"))[:80], "role": c.get("role", "any") if c.get("role") in fit.ROLES else "any",
-                      "notes": notes, "sound": sound, **({"volume_db": float(c["volume_db"])} if isinstance(c.get("volume_db"), (int, float)) else {})})
+                      "notes": notes, "sound": sound, **({"replaces": list(replaces)} if replaces else {}),
+                      **({"volume_db": float(c["volume_db"])} if isinstance(c.get("volume_db"), (int, float)) else {})})
     return clean
 
 
@@ -188,6 +192,11 @@ def write_part(project: Project, candidate: dict, start: float, end: float) -> s
     if not any("plugin" in d and rd.playable(d) for d in devices):
         raise ProjectError(f"{candidate.get('name')!r}: its sound holds no device that plays")
     borrowed = {"sound_from": sound["like"]} if "like" in sound else {}       # where recs.py finds the sound in the Live set
+    if candidate.get("replaces"):                                             # the tracks this part is offered instead of
+        missing = [t for t in candidate["replaces"] if project.records.get(t, {}).get("kind") != "track"]
+        if missing:
+            raise ProjectError(f"{candidate.get('name')!r}: no track {missing[0]!r} to replace")
+        borrowed["replaces"] = list(candidate["replaces"])
     track = project.add("track", name=candidate.get("name", "candidate"), volume_db=candidate.get("volume_db", volume), pan=0.0, mute=False, **borrowed)
     for order, device in enumerate(devices):
         project.add("device", track=track, order=float(order), **device)

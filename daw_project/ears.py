@@ -41,6 +41,7 @@ from project import Project  # noqa: E402
 
 PLAYING_DB = -60.0            # a track quieter than this in a bar is not playing in it
 SILENT_DB = -120.0
+CACHE_BYTES = 2 * 1024 ** 3   # kept stems on disk: the least recently used go first past this
 
 
 def _db(linear: float) -> float:
@@ -99,6 +100,19 @@ def playing(project: Project, start: float, end: float) -> List[dict]:
     return found
 
 
+def prune(directory: Path, limit: int = CACHE_BYTES) -> int:
+    """Removes the least recently used kept stems until the folder holds at most `limit` bytes; returns how many went."""
+    kept = sorted((f for f in Path(directory).glob("stem_*.npy")), key=lambda f: f.stat().st_mtime)
+    total, gone = sum(f.stat().st_size for f in kept), 0
+    for f in kept:
+        if total <= limit:
+            break
+        total -= f.stat().st_size
+        f.unlink(missing_ok=True)
+        gone += 1
+    return gone
+
+
 class Stems:
     """A section's tracks rendered alone and kept by fingerprint under <directory>/renders/stems."""
 
@@ -118,6 +132,7 @@ class Stems:
         kept = self.search.work / f"{name}.npy"
         if kept.exists():
             self.timings["reused"] += 1
+            kept.touch()                                         # used now: the last to be pruned
             return np.load(kept)
         audio = self.search._render(project, name, solo=track_id)
         self.search.work.mkdir(parents=True, exist_ok=True)
@@ -141,6 +156,7 @@ class Stems:
         with ThreadPoolExecutor(max_workers=self.workers) as pool:
             found = dict(pool.map(render, tracks))
         self.timings["seconds"] = round(time.time() - began, 1)
+        prune(self.search.work)
         return {tid: audio for tid, audio in found.items() if audio is not None}
 
 

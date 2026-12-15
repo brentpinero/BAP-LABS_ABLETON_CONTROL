@@ -228,6 +228,36 @@ line the judge finds generic. `song.recommend` runs the gates first; a batch wit
 withheld and logged. Replaying the first real delivery (three lines, one borrowed sound): all three
 blocked, on three to four rules each, in 3.8 s.
 
-Limits: a part cannot yet say which track it replaces, so every part is judged as an addition; the
-role of a part with no borrowed sound is guessed from its spectrum, which is unreliable; the copy
-still lacks 592 stock devices, so levels are those of the copy.
+Limits: the role of a part with no borrowed sound is guessed from its spectrum, which is unreliable;
+the copy still lacks 592 stock devices, so levels are those of the copy. Kept stems are capped at 2 GB.
+
+## The grid, and parts as edits (`grid.py`)
+
+A section's pitched tracks read as rows of events on sixteenth slots, one row per sound, with the
+slots no row uses. On the 81-track set's 16-bar section: 13 bass rows on 13 sounds, at most two
+sounding at once, 42 of 256 slots free. Six small edits (`answer`, `late`, `thin`, `short`, `turn`,
+`borrow`) turn each row into candidates that play through the row's own sound and are offered
+INSTEAD of that row (`replaces`); the gates hear and judge such a part without the track it replaces,
+and block one of which under 25% differs from it.
+
+On that section: 64 candidates through the gates in 104 s, 29 pass, from 11 of the 13 rows.
+
+Limit: the note judge scores near-copies of a real part highest, so it cannot rank these edits
+against each other. Which edit is better needs a listener or the audio critic.
+
+## The sound index (`palette.py`): tested, and not good enough to choose sounds
+
+Every pitched sound of the imported sets (199 from 21 sets, 439 s) played one fixed phrase and was
+described by 13 measured numbers. Test: a set's own sound hidden among 49 sounds of other sets, ranked
+by closeness to the rest of its set.
+
+| | in the first 5 of 50 | first |
+|---|---|---|
+| chance | 0.10 | 0.02 |
+| closest to the set's sounds | 0.18 to 0.25 | 0.04 to 0.06 |
+| weights fitted on the other sets | 0.21 | 0.04 |
+| pass mark | 0.40 | |
+
+A set's sounds are not closer to each other than to other sets' by these measures (the nearest sound
+is in the same set 13% of the time): every set is one producer's, so the palette measured is his, not
+the song's. Until a measure passes, a candidate's sound comes from the song itself (the row it edits).

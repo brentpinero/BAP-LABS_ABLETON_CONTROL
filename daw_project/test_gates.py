@@ -23,5 +23,10 @@ def test_a_good_batch_passes_and_each_rule_blocks_what_it_names():
     why = found["blocked"]
     assert "on top of 3 bass tracks" in why["stacked"][0] and "no sound" in why["silent"][0] and "60%" in why["off"][0] and "0.50 over a generic line, under the 0.75" in why["generic"][0]
     assert gates.check([item("instead", sound="t1", replaces=["t1"])], playing={"t1"})["pass"] == ["instead"]   # replacing the track it borrows from
+    assert gates.check([item("swap", card=crowd, replaces=["t1"])])["pass"] == ["swap"]                         # stacked like the part it replaces: not an addition
+    assert "only 10% of it differs" in gates.check([item("copy", replaces=["t1"], changed=0.1)])["blocked"]["copy"][0]
+    line = [(27, 0.0, 1.0, 100), (27, 2.0, 1.0, 100)]
+    assert gates.changed(line, line) == 0.0 and gates.changed(line, [(39, 0.0, 1.0, 100), (27, 2.0, 0.5, 100)]) == 0.25      # an octave is not a change; half a note is
+    assert gates.changed(line, [(28, 0.0, 1.0, 100)]) == 1.0 and gates.changed([], []) == 0.0
     assert gates.check([item("alone", sound="t1")], playing=set())["pass"] == ["alone"]                          # one option is not "the same sound for all"
     assert gates.check([item("unscored", with_section=None, judged=None)])["deliver"] and gates.check([]) == {"pass": [], "blocked": {}, "deliver": False}

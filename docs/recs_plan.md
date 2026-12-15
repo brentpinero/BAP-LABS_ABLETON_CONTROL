@@ -40,3 +40,10 @@ Pass marks are proposals tied to published figures; none is validated on bass mu
 - Nothing is delivered to a real set unless every gate passes and the judges separate the candidates.
 - Every judge earns its place on a held-out test from the producer's own sets (`judge_bench.py`, `stem_bench.py`).
 - The harness never saves, plays or records in the producer's set without an OK.
+
+## Where it stands (2026-12-14)
+
+Steps 1 to 6 built and measured (see `daw_project/README.md`). Step 7 built and FAILS its gate
+(0.18 to 0.25 against 0.40): sounds are taken from the song's own rows until a measure passes.
+Step 8 in part: edit-based candidates exist and pass the gates; they are not ranked and no blind
+pairs have been heard.

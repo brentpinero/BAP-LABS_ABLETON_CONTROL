@@ -82,3 +82,13 @@ def test_a_stem_is_kept_until_its_track_or_its_key_changes():
     assert after["two"] == before["two"] and after["lead"] == before["lead"]
     assert ears.fingerprint(p, ids["two"], 0.0, 32.0) != after["two"] and duck
     assert [t["name"] for t in ears.playing(p, 0.0, 16.0)] == ["SUB", "one", "two", "lead synth"] and ears.playing(p, 16.0, 32.0) == []
+
+
+def test_kept_stems_stay_under_a_size_and_the_least_recently_used_go_first(tmp_path):
+    import os
+    for i in range(4):
+        np.save(tmp_path / f"stem_{i}.npy", np.zeros(1000, dtype=np.float32))
+        os.utime(tmp_path / f"stem_{i}.npy", (1000 + i, 1000 + i))
+    size = (tmp_path / "stem_0.npy").stat().st_size
+    assert ears.prune(tmp_path, limit=size * 10) == 0 and ears.prune(tmp_path, limit=size * 2) == 2
+    assert sorted(f.name for f in tmp_path.iterdir()) == ["stem_2.npy", "stem_3.npy"]

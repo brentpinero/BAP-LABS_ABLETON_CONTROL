@@ -8,8 +8,10 @@ batch in which nothing passes delivers nothing.
     one sound         every option of a batch plays through the same sound
     sound playing     the option's sound is borrowed from a track that plays in the same bars
     role full         it sounds on top of FULL_ROLE or more tracks of its own role and replaces none
+                      (a part offered instead of a track is heard, and judged, without that track)
     silent            it makes no sound in the section
     off the section   under TONES of its sounding time is on pitch classes the section plays
+    unchanged         it replaces a track and under CHANGED of what sounds (which sixteenths, on which tones) differs
     generic           the fitted judge puts it under the bar that 60% of real parts reach (judge.bar)
 
 check() takes what has been measured; for_tracks() measures it for part tracks of a project
@@ -29,6 +31,7 @@ from project import Project, ProjectError  # noqa: E402
 FULL_ROLE = 3
 ON_TOP = 0.75
 TONES = 0.9
+CHANGED = 0.25
 
 
 def check(batch: List[dict], playing: Optional[set] = None, generic: Optional[float] = None) -> dict:
@@ -48,14 +51,25 @@ def check(batch: List[dict], playing: Optional[set] = None, generic: Optional[fl
             why.append("its sound is already playing in these bars on the track it was borrowed from")
         if card.get("silent"):
             why.append("it makes no sound in the section")
-        elif card.get("on_top", 0.0) >= ON_TOP and len(card.get("role_mates", [])) >= FULL_ROLE:
+        elif not item.get("replaces") and card.get("on_top", 0.0) >= ON_TOP and len(card.get("role_mates", [])) >= FULL_ROLE:
             why.append(f"it sounds on top of {len(card['role_mates'])} {card.get('role', '')} tracks and replaces none")
         if item.get("with_section") is not None and item["with_section"] < TONES:
             why.append(f"only {item['with_section']:.0%} of it is on tones the section plays")
+        if item.get("changed") is not None and item["changed"] < CHANGED:
+            why.append(f"only {item['changed']:.0%} of it differs from the track it replaces")
         if item.get("judged") is not None and item["judged"] < generic:
             why.append(f"the judge puts it at {item['judged']:.2f} over a generic line, under the {generic:.2f} that real parts reach")
     passed = [item["name"] for item in batch if not blocked[item["name"]]]
     return {"pass": passed, "blocked": {name: why for name, why in blocked.items() if why}, "deliver": bool(passed)}
+
+
+def changed(a: List[tuple], b: List[tuple]) -> float:
+    """The share of what sounds that differs between two parts' notes (pitch, start, length, velocity): sixteenths
+    sounding on a pitch class in one and not the other, over those sounding in either. 0 the same, 1 nothing shared."""
+    def cells(notes):
+        return {(s, int(p) % 12) for p, at, length, _ in notes for s in range(int(round(at * 4)), max(int(round(at * 4)) + 1, int(round((at + length) * 4))))}
+    ca, cb = cells(a), cells(b)
+    return round(len(ca ^ cb) / len(ca | cb), 3) if ca | cb else 0.0
 
 
 def for_tracks(project: Project, directory: str | Path, tracks: List[str]) -> dict:
@@ -71,20 +85,36 @@ def for_tracks(project: Project, directory: str | Path, tracks: List[str]) -> di
     weights = jd.load()
     names = {t["id"] for t in ears.playing(project, start, end)}
     batch, cases = [], {}
+
+    def notes_of(tid):
+        return [(n["pitch"], c["start"] + n["start"] - start, n["length"], n.get("velocity", 100))
+                for c in project.query("clip", track=tid, type="midi") if not c.get("mute")
+                for n in project.query("note", clip=c["id"]) if start <= c["start"] + n["start"] < end]
+    from concurrent.futures import ThreadPoolExecutor
+    with ThreadPoolExecutor(max_workers=stems.workers) as pool:  # the parts' own stems, several at a time
+        own = dict(zip(tracks, pool.map(stems.one, tracks)))
     for tid in tracks:
         track = project.get(tid)
-        notes = [(n["pitch"], c["start"] + n["start"] - start, n["length"], n.get("velocity", 100))
-                 for c in project.query("clip", track=tid, type="midi") for n in project.query("note", clip=c["id"])]
+        notes = notes_of(tid)
         role = "bass" if notes and sum(n[0] for n in notes) / len(notes) <= fit.BASS_TOP else "any"
-        if role not in cases:
-            cases[role] = jd.case_for(project, start, end, role, [1.0] * fit.STEPS, stems.search.beats_per_bar)
-        scores = fit.score_notes(notes, cases[role]["context"], cases[role]["weights"], role, cases[role]["bars"], cases[role]["beats_per_bar"]) if notes else {}
-        batch.append({"name": track.get("name", tid), "sound": track.get("sound_from"), "replaces": [],
+        replaces = [t for t in track.get("replaces", []) if t in project.records]
+        key = (role, tuple(sorted(replaces)))
+        if key not in cases:                                # judged in the section as it would be: without the tracks it replaces
+            without = Project.loads(project.dumps())
+            if replaces:
+                with without.transaction("gates", "without the replaced tracks"):
+                    for t in replaces:
+                        without.set(t, mute=True)
+            cases[key] = jd.case_for(without, start, end, role, [1.0] * fit.STEPS, stems.search.beats_per_bar)
+        case = cases[key]
+        scores = fit.score_notes(notes, case["context"], case["weights"], role, case["bars"], case["beats_per_bar"]) if notes else {}
+        batch.append({"name": track.get("name", tid), "sound": track.get("sound_from"), "replaces": replaces,
                       # a part fills the role of the track its sound came from; its own spectrum decides only when it borrowed none
-                      "card": ears.part_card(heard, stems.one(tid), track.get("name", tid), role=heard["roles"].get(track.get("sound_from"))),
+                      "card": ears.part_card(heard, own[tid], track.get("name", tid), role=heard["roles"].get(track.get("sound_from")), replaces=replaces),
                       "with_section": scores.get("with_section"),
-                      "judged": jd.over_generic(notes, cases[role], weights) if weights is not None and notes else None})
+                      "changed": changed(notes, [n for t in replaces for n in notes_of(t)]) if replaces else None,
+                      "judged": jd.over_generic(notes, case, weights) if weights is not None and notes else None})
     found = check(batch, names)
     return {**found, "start": start, "end": end, "cards": {item["name"]: item["card"] for item in batch},
-            "scores": {item["name"]: {"with_section": item["with_section"], "judged": item["judged"]} for item in batch},
+            "scores": {item["name"]: {"with_section": item["with_section"], "judged": item["judged"], "changed": item["changed"]} for item in batch},
             "seconds": stems.timings["seconds"]}

@@ -32,6 +32,7 @@ FULL_ROLE = 3
 ON_TOP = 0.75
 TONES = 0.9
 CHANGED = 0.25
+WRITTEN = 8                   # pitched notes written in the section; under this its key is heard from the audio
 
 
 def check(batch: List[dict], playing: Optional[set] = None, generic: Optional[float] = None) -> dict:
@@ -83,6 +84,9 @@ def for_tracks(project: Project, directory: str | Path, tracks: List[str]) -> di
     stems = ears.Stems(project, directory, start, end)
     heard = ears.listen(project, stems.all(), stems.rate, start, end)
     weights = jd.load()
+    import grid as gr
+    written = sum(len(row["events"]) for row in gr.grid(project, start, end)["rows"])
+    in_key = None if written >= WRITTEN else ears.heard_key(heard, {t: a for t, a in stems.all().items()})   # samples, not notes: the key is heard
     names = {t["id"] for t in ears.playing(project, start, end)}
     batch, cases = [], {}
 
@@ -108,13 +112,16 @@ def for_tracks(project: Project, directory: str | Path, tracks: List[str]) -> di
             cases[key] = jd.case_for(without, start, end, role, [1.0] * fit.STEPS, stems.search.beats_per_bar)
         case = cases[key]
         scores = fit.score_notes(notes, case["context"], case["weights"], role, case["bars"], case["beats_per_bar"]) if notes else {}
+        if in_key is not None and notes:                       # against the heard key, and no note judge: it was fitted on written context
+            scores = {"with_section": round(sum(n[2] for n in notes if int(n[0]) % 12 in in_key["scale"]) / sum(n[2] for n in notes), 3)}
+        source = track.get("sound_from")
         batch.append({"name": track.get("name", tid), "sound": track.get("sound_from"), "replaces": replaces,
                       # a part fills the role of the track its sound came from; its own spectrum decides only when it borrowed none
-                      "card": ears.part_card(heard, own[tid], track.get("name", tid), role=heard["roles"].get(track.get("sound_from")), replaces=replaces),
+                      "card": ears.part_card(heard, own[tid], track.get("name", tid), role=ears.role_as(heard, project, source, own[tid]) if source in project.records else None, replaces=replaces),
                       "with_section": scores.get("with_section"),
                       "changed": changed(notes, [n for t in replaces for n in notes_of(t)]) if replaces else None,
-                      "judged": jd.over_generic(notes, case, weights) if weights is not None and notes else None})
+                      "judged": jd.over_generic(notes, case, weights) if weights is not None and notes and in_key is None else None})
     found = check(batch, names)
-    return {**found, "start": start, "end": end, "cards": {item["name"]: item["card"] for item in batch},
+    return {**found, "start": start, "end": end, "heard_key": in_key, "judge": "used" if in_key is None else "skipped: the section has too few written notes to judge against", "cards": {item["name"]: item["card"] for item in batch},
             "scores": {item["name"]: {"with_section": item["with_section"], "judged": item["judged"], "changed": item["changed"]} for item in batch},
             "seconds": stems.timings["seconds"]}

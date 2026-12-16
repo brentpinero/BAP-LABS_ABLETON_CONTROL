@@ -37,11 +37,16 @@ import masking as mk  # noqa: E402
 import perception_roles as pr  # noqa: E402
 from mix_analysis_bridge import TrackState  # noqa: E402
 from perception_config import cfg  # noqa: E402
-from project import Project  # noqa: E402
+from project import Project, ProjectError  # noqa: E402
 
 PLAYING_DB = -60.0            # a track quieter than this in a bar is not playing in it
 SILENT_DB = -120.0
 CACHE_BYTES = 2 * 1024 ** 3   # kept stems on disk: the least recently used go first past this
+
+
+def _group(track: dict) -> Optional[str]:
+    """The group a track sits in ("parent" in the document; "group" in older records)."""
+    return track.get("parent") or track.get("group")
 
 
 def _db(linear: float) -> float:
@@ -123,6 +128,7 @@ class Stems:
         self.search.work = Path(directory) / "renders" / "stems"
         self.rate = self.search.rate
         self.timings = {"rendered": 0, "reused": 0, "seconds": 0.0}
+        self.bare: set = set()                                   # tracks heard without plug-ins the host could not run
 
     def one(self, track_id: str, project: Optional[Project] = None) -> np.ndarray:
         """One track's stem for the section (rendered, or read back when its fingerprint has been rendered before)."""
@@ -134,7 +140,18 @@ class Stems:
             self.timings["reused"] += 1
             kept.touch()                                         # used now: the last to be pruned
             return np.load(kept)
-        audio = self.search._render(project, name, solo=track_id)
+        try:
+            audio = self.search._render(project, name, solo=track_id)
+        except ProjectError:                                     # a plug-in the host cannot run: the track is heard without its plug-ins, and said
+            bare = Project.loads(project.dumps())
+            mine = [d["id"] for d in bare.query("device", track=track_id) if (d.get("plugin") or {}).get("format") in ("vst3", "vst2", "au")]
+            if not mine:
+                raise
+            with bare.transaction("ears", "without the plug-ins that will not run"):
+                for device in mine:
+                    bare.remove(device)
+            audio = self.search._render(bare, name, solo=track_id)
+            self.bare.add(track_id)
         self.search.work.mkdir(parents=True, exist_ok=True)
         np.save(kept, audio.astype(np.float32))
         (self.search.work / f"{name}.wav").unlink(missing_ok=True)   # the engine's file; the kept copy is the section only
@@ -168,22 +185,93 @@ def listen(project: Project, stems: Dict[str, np.ndarray], rate: int, start: flo
     beats_per_bar = sig[0] * 4.0 / sig[1]
     bar_samples = int(round(beats_per_bar * 60.0 / float(head["tempo"]) * rate))
     tracks = {t["id"]: t for t in project.query("track")}
-    groups = {t.get("group") for t in tracks.values() if t.get("group")}
+    groups = {_group(t) for t in tracks.values() if _group(t)}
 
     def node(tid, audio):
         t = tracks.get(tid, {})
-        return state(tid, t.get("name", tid), "midi", t.get("group") or "-1", audio, rate)
+        return state(tid, t.get("name", tid), "midi", _group(t) or "-1", audio, rate)
     whole = {tid: node(tid, audio) for tid, audio in stems.items()}
     named = dict(whole)                                          # groups carry names for the role lookup, and no sound of their own
     for gid in groups:
         if gid in tracks and gid not in named:
-            named[gid] = TrackState(track_id=gid, name=tracks[gid].get("name", ""), kind="group", group_id=tracks[gid].get("group") or "-1")
+            named[gid] = TrackState(track_id=gid, name=tracks[gid].get("name", ""), kind="group", group_id=_group(tracks[gid]) or "-1")
     role_map, return_role, scheme = cfg("role_map"), cfg("return_role"), cfg("band_scheme")
     roles = {tid: pr.role_of(s, named, role_map, return_role, scheme) for tid, s in whole.items()}
     count = max(1, int(math.ceil((end - start) / beats_per_bar - 1e-9)))
     bars = [{tid: node(tid, audio[b * bar_samples:(b + 1) * bar_samples]) for tid, audio in stems.items()} for b in range(count)]
-    return {"whole": whole, "bars": bars, "roles": roles, "names": {tid: s.name for tid, s in whole.items()},
+    return {"whole": whole, "bars": bars, "roles": roles, "names": {tid: s.name for tid, s in whole.items()}, "named": named,
             "rate": rate, "bar_samples": bar_samples, "first_bar": int(start // beats_per_bar) + 1}
+
+
+NOTE_NAMES = ("C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B")
+MAJOR = (6.35, 2.23, 3.48, 2.33, 4.38, 4.09, 2.52, 5.19, 2.39, 3.66, 2.29, 2.88)      # Krumhansl-Kessler key profiles
+MINOR = (6.33, 2.68, 3.52, 5.38, 2.60, 3.53, 2.54, 4.75, 3.98, 2.69, 3.34, 3.17)
+
+
+def tones(audio: np.ndarray, rate: int) -> Optional[np.ndarray]:
+    """Which of the twelve pitch classes an audio part sounds on, as shares that sum to 1 (None for silence).
+    For parts that are audio, where there are no notes to read."""
+    import librosa
+    mono = audio.mean(axis=1) if audio.ndim == 2 else audio
+    if len(mono) < 4096 or float(np.sqrt(np.mean(mono.astype(np.float64) ** 2))) < 1e-4:
+        return None
+    chroma = librosa.feature.chroma_cqt(y=mono.astype(np.float32), sr=rate, hop_length=1024, fmin=librosa.note_to_hz("C1"), n_octaves=7)
+    weight = np.sqrt(np.maximum(librosa.feature.rms(y=mono.astype(np.float32), frame_length=2048, hop_length=1024)[0][:chroma.shape[1]], 0.0))
+    share = (chroma[:, :len(weight)] ** 2 * weight).sum(axis=1)
+    return share / share.sum() if share.sum() > 0 else None
+
+
+def key_of(share: np.ndarray) -> dict:
+    """The key a set of pitch-class shares fits best: {"tonic", "mode", "name", "confidence" (its lead over the next key, 0 to 1), "scale": pitch classes}."""
+    found = []
+    for mode, profile, steps in (("major", MAJOR, (0, 2, 4, 5, 7, 9, 11)), ("minor", MINOR, (0, 2, 3, 5, 7, 8, 10))):
+        for tonic in range(12):
+            found.append((float(np.corrcoef(share, np.roll(profile, tonic))[0, 1]), tonic, mode, steps))
+    found.sort(reverse=True)
+    best, second = found[0], found[1]
+    return {"tonic": best[1], "mode": best[2], "name": f"{NOTE_NAMES[best[1]]} {best[2]}", "confidence": round(max(0.0, best[0] - second[0]), 3),
+            "fit": round(best[0], 3), "scale": sorted((best[1] + s) % 12 for s in best[3]), "next": f"{NOTE_NAMES[second[1]]} {second[2]}"}
+
+
+def roots(audio: np.ndarray, rate: int, step_samples: int, low: float = 30.0, high: float = 130.0) -> List[Optional[int]]:
+    """The note a bass part holds in each stretch of `step_samples` (a bar, a beat): MIDI pitch of its fundamental
+    between `low` and `high` Hz, or None where it is silent or has no clear pitch."""
+    import librosa
+    mono = (audio.mean(axis=1) if audio.ndim == 2 else audio).astype(np.float32)
+    f0, voiced, _ = librosa.pyin(mono, fmin=low, fmax=high, sr=rate, frame_length=8192, hop_length=2048)
+    found = []
+    for at in range(0, len(mono) - step_samples // 2, step_samples):
+        frames = f0[at // 2048:(at + step_samples) // 2048]
+        heard = frames[~np.isnan(frames)]
+        if len(heard) < max(2, len(frames) // 4):
+            found.append(None)
+            continue
+        midi = np.round(librosa.hz_to_midi(heard)).astype(int)
+        found.append(int(np.bincount(midi).argmax()))
+    return found
+
+
+def heard_key(heard: dict, stems: Dict[str, np.ndarray]) -> Optional[dict]:
+    """The key of a section from its audio: the tones of every part that is not drums, weighted by how loud it is.
+    For sections whose pitched parts are samples, where there are no notes to read. None when nothing pitched sounds."""
+    total = np.zeros(12)
+    for tid, audio in stems.items():
+        if heard["roles"].get(tid) == "drums":
+            continue
+        share = tones(audio, heard["rate"])
+        if share is not None:
+            total += share * float(np.sqrt(np.mean(audio.astype(np.float64) ** 2)))
+    return {**key_of(total / total.sum()), "shares": [round(float(v), 3) for v in total / total.sum()]} if total.sum() > 0 else None
+
+
+def role_as(heard: dict, project: Project, source: str, audio: np.ndarray) -> str:
+    """The mix role of a part that borrows the sound of `source`: that track's role where it plays in the section,
+    else what its name or its group's name says, else what the part's own spectrum suggests."""
+    if source in heard["roles"]:
+        return heard["roles"][source]
+    track = project.get(source)
+    as_source = state(source, track.get("name", ""), "midi", _group(track) or "-1", audio, heard["rate"])
+    return pr.role_of(as_source, {**heard["named"], source: as_source}, cfg("role_map"), cfg("return_role"), cfg("band_scheme"))
 
 
 def _loud_band(s: TrackState) -> Optional[str]:

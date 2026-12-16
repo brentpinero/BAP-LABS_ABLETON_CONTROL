@@ -27,8 +27,8 @@ def a_song():
     p = Project.new(tempo=120)
     with p.transaction("test", "a sub, two basses in a group, a lead"):
         group = p.add("track", name="Bass group", type="group")
-        ids = {"sub": p.add("track", name="SUB"), "one": p.add("track", name="one", group=group),
-               "two": p.add("track", name="two", group=group), "lead": p.add("track", name="lead synth")}
+        ids = {"sub": p.add("track", name="SUB"), "one": p.add("track", name="one", parent=group),
+               "two": p.add("track", name="two", parent=group), "lead": p.add("track", name="lead synth")}
         for tid in ids.values():
             p.add("clip", track=tid, start=0.0, length=16.0, type="midi")
     return p, ids
@@ -92,3 +92,18 @@ def test_kept_stems_stay_under_a_size_and_the_least_recently_used_go_first(tmp_p
     size = (tmp_path / "stem_0.npy").stat().st_size
     assert ears.prune(tmp_path, limit=size * 10) == 0 and ears.prune(tmp_path, limit=size * 2) == 2
     assert sorted(f.name for f in tmp_path.iterdir()) == ["stem_2.npy", "stem_3.npy"]
+
+
+def test_audio_parts_give_their_tones_their_key_and_their_bass_notes():
+    def note(midi, seconds=1.0, level=0.3):
+        t = np.arange(int(RATE * seconds)) / RATE
+        hz = 440.0 * 2 ** ((midi - 69) / 12)
+        return (level * (np.sin(2 * np.pi * hz * t) + 0.3 * np.sin(2 * np.pi * 2 * hz * t))).astype(np.float32)
+    scale = np.concatenate([note(m, 0.5) for m in (57, 59, 60, 62, 64, 65, 67, 69, 64, 60, 57, 64, 57)])       # A minor, resting on A, C and E
+    share = ears.tones(np.stack([scale, scale], axis=1), RATE)
+    assert abs(share.sum() - 1.0) < 1e-6 and set(np.argsort(share)[-3:]) == {9, 0, 4}
+    key = ears.key_of(share)
+    assert key["name"] in ("A minor", "C major") and key["scale"] == [0, 2, 4, 5, 7, 9, 11] and 0.0 <= key["confidence"] <= 1.0
+    assert ears.tones(np.zeros((RATE, 2), dtype=np.float32), RATE) is None
+    bass = np.concatenate([note(35), note(35), np.zeros(RATE, dtype=np.float32), note(30)])                     # B0, B0, nothing, F#0
+    assert ears.roots(bass, RATE, RATE) == [35, 35, None, 30]

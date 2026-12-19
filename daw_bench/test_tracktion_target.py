@@ -35,6 +35,26 @@ def test_tracktion_probe_plays_the_probes():
     assert prof["src"]["passband_ripple_db"] < 6.0             # the sweep actually played
 
 
+def test_fork_meets_the_engine_core_gates():
+    """The Phase 1 engine-core gates. These need the patched engine
+    (daw_bench/tracktion_patches/apply.sh); upstream Tracktion fails the first two."""
+    if tt.find_binary() is None:
+        print("SKIP: tracktion_probe not built")
+        return
+    import engine_bench as eb
+    with tempfile.TemporaryDirectory() as d:
+        target = tt.TracktionTarget(48000, keep_dir=Path(d) / "takes")
+        unity = eb.bench_unity_src(target, Path(d))
+        pdc = eb.bench_pdc_t0(target, Path(d))
+        summing = eb.bench_summing_64bit(target, Path(d))
+    for quality, r in unity.items():                           # no resampler touches a 1:1 clip
+        assert r["residual_dbfs"] < -140 and r["lag_samples"] == 0, (quality, r)
+    assert pdc["residual_dbfs_first_latency"] < -140, pdc      # compensation exact from sample 0
+    assert summing["residual_db_re_sum"] <= -140, summing      # double-precision mix points
+
+
 if __name__ == "__main__":
     test_tracktion_probe_plays_the_probes()
     print("ok  test_tracktion_probe_plays_the_probes")
+    test_fork_meets_the_engine_core_gates()
+    print("ok  test_fork_meets_the_engine_core_gates")

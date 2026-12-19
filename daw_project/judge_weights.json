@@ -1,0 +1,58 @@
+{
+ "weights": {
+  "with_section": 1.1075,
+  "in_key": 3.0785,
+  "on_roots": 0.4532,
+  "on_groove": 1.5131,
+  "register": 2.9122,
+  "density": -2.1291,
+  "doubled": 1.7654,
+  "consonant": 1.4001,
+  "alone": 5.8568,
+  "with_onsets": 2.5336,
+  "with_drums": 1.3592,
+  "like_per_bar": -0.292,
+  "like_length": 0.5337,
+  "like_length_spread": -0.5397,
+  "like_classes": -0.8225,
+  "like_span": 1.1956,
+  "like_on_beat": 2.4623,
+  "like_off_eighth": -0.3471,
+  "like_gap_variety": 3.4301,
+  "like_bars_used": -0.9762,
+  "like_leap": 0.5156
+ },
+ "cases": 81,
+ "sets": 10,
+ "left_out_first": 0.568,
+ "left_out_top3": 0.79,
+ "left_out_wins": {
+  "foreign": 0.883,
+  "scramble": 0.969,
+  "shift": 0.944,
+  "template": 0.823,
+  "transpose": 0.951
+ },
+ "unseen_kind_wins": {
+  "foreign": 0.858,
+  "scramble": 0.957,
+  "shift": 0.944,
+  "template": 0.716,
+  "transpose": 0.926
+ },
+ "passes": true,
+ "bar": 0.767,
+ "false_accepts": {
+  "cases": 81,
+  "bar": 0.767,
+  "real_admitted": 0.605,
+  "wrong_admitted": {
+   "foreign": 0.068,
+   "scramble": 0.031,
+   "shift": 0.099,
+   "template": 0.008,
+   "transpose": 0.114
+  },
+  "all_wrong_admitted": 0.067
+ }
+}

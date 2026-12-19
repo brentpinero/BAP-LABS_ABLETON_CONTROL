@@ -1,0 +1,62 @@
+From 68532d002643dc11f87328467e1444c8fc974d37 Mon Sep 17 00:00:00 2001
+From: Brent Pinero <brentapinero@gmail.com>
+Date: Sat, 21 Nov 2026 10:32:16 -0800
+Subject: [PATCH 1/4] Audio: Bypassed the sinc resampler when the ratio is
+ exactly 1
+
+---
+ .../playback/graph/tracktion_WaveNode.cpp     | 27 +++++++++++++++++++
+ 1 file changed, 27 insertions(+)
+
+diff --git a/modules/tracktion_engine/playback/graph/tracktion_WaveNode.cpp b/modules/tracktion_engine/playback/graph/tracktion_WaveNode.cpp
+index 1993f02..58a1c32 100644
+--- a/modules/tracktion_engine/playback/graph/tracktion_WaveNode.cpp
++++ b/modules/tracktion_engine/playback/graph/tracktion_WaveNode.cpp
+@@ -443,6 +443,7 @@ public:
+         source->setPosition (TimePosition::fromSamples (t, destSampleRate));
+ 
+         src_reset (src_state);
++        sourceIsAhead = false;
+     }
+ 
+     void setPosition (TimePosition t) override
+@@ -519,6 +520,7 @@ public:
+     double speedRatio = 1.0, readPosition = 0.0;
+     float gains[2] = { 1.0f, 1.0f };
+     bool failedToRead = false;
++    bool sourceIsAhead = false;     // true once the converter has read ahead of readPosition
+ 
+     SampleCount getReadPosition() const
+     {
+@@ -559,6 +561,31 @@ public:
+         const auto ratio = sampleRatio * speedRatio;
+         assert (ratio > 0.0);
+ 
++        // Nothing to convert: hand the source through untouched (a sinc filter at 1:1
++        // still filters). The converter reads ahead of readPosition, so the source is
++        // repositioned whenever the path changes.
++        if (ratio == 1.0)
++        {
++            if (std::exchange (sourceIsAhead, false))
++            {
++                src_reset (src_state);
++                source->setPosition (TimePosition::fromSamples (getReadPosition(), destSampleRate));
++            }
++
++            auto dest = destBuffer;
++
++            if (! source->readSamples (dest))
++            {
++                destBuffer.clear();
++                return false;
++            }
++
++            readPosition += numFramesToDo;
++            return true;
++        }
++
++        sourceIsAhead = true;
++
+         const auto numRead = src_callback_read (src_state, 1.0 / ratio,
+                                                 static_cast<long> (numFramesToDo),
+                                                 interleavedOutputScratchBuffer.getView().data.data);

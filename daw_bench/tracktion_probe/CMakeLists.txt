@@ -23,7 +23,9 @@ target_sources(tracktion_probe PRIVATE tracktion_probe.cpp)
 # Signalsmith Stretch (MIT, header-only) sits next to the engine checkout; Tracktion
 # includes it as <signalsmith-stretch/signalsmith-stretch.h>. SoundTouch/RubberBand
 # sources are not bundled, so this is the one stretcher the probe can exercise.
-get_filename_component(THIRD_PARTY_DIR "${TRACKTION_ENGINE_DIR}" DIRECTORY)
+# (A separate cache path, so the engine can be the patched fork under build/.)
+set(THIRD_PARTY_DIR "$ENV{HOME}/Documents/third_party"
+    CACHE PATH "Directory holding signalsmith-stretch and signalsmith-linear")
 target_include_directories(tracktion_probe PRIVATE
     "${THIRD_PARTY_DIR}"
     "${THIRD_PARTY_DIR}/signalsmith-stretch/include")   # its signalsmith-linear dependency

@@ -99,3 +99,6 @@ extensions-sdk-1.0.0-beta.0/
 # remote-script + source backups
 *.bak
 *.bak-*
+
+# Recordings of Live devices used as clone references (made on the owner's machine)
+daw_bench/device_match/refs/
